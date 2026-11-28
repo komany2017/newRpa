@@ -298,6 +298,29 @@ bool ConfigDbCheckPassword(const std::string& dbPath, std::string& err) {
     return VerifyPassword(db.get(), ConfigDbPassword(), hasAuth, err);
 }
 
+bool ConfigDbDecryptToFile(const std::string& dbPath, const std::string& outPath, std::string& err) {
+    const std::string tmp = TempDbPath(dbPath);
+    TempGuard guard{tmp};
+    if (!DecryptDbFile(dbPath, tmp, err)) return false;
+    sqlite3* raw = nullptr;
+    if (sqlite3_open(tmp.c_str(), &raw) != SQLITE_OK) {
+        err = raw ? sqlite3_errmsg(raw) : "open failed";
+        if (raw) sqlite3_close(raw);
+        return false;
+    }
+    DbPtr db(raw);
+    if (!EnsureSchema(db.get(), err)) return false;
+    bool hasAuth = false;
+    if (!VerifyPassword(db.get(), ConfigDbPassword(), hasAuth, err) || !hasAuth) {
+        err = hasAuth ? "wrong database password" : "database not initialized (run config-import)";
+        return false;
+    }
+    db.reset();   // 关闭 sqlite，确保全部落盘
+    std::vector<uint8_t> bytes;
+    if (!ReadAllBytes(tmp, bytes, err)) return false;
+    return WriteAllBytes(outPath, bytes.data(), bytes.size(), err);
+}
+
 bool ConfigDbRead(const std::string& dbPath, std::string& jsonOut, std::string& err) {
     // 整库加密：解密到临时文件后按标准 sqlite 读取（只读，不回写）
     const std::string tmp = TempDbPath(dbPath);

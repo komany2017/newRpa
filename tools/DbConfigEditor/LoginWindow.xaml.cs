@@ -45,7 +45,7 @@ public partial class LoginWindow : Window
         try
         {
             // 试解密验证密码（不落盘）
-            var probe = Path.Combine(Path.GetTempPath(), "newrpa_probe_" + Guid.NewGuid().ToString("N") + ".db");
+            var probe = DbCrypto.MakeTempPath(path);
             try
             {
                 DbCrypto.DecryptFile(path, probe, pwd);

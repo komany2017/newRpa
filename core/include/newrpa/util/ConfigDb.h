@@ -39,5 +39,10 @@ NEWRPA_API bool ConfigDbWrite(const std::string& dbPath, const std::string& json
 
 NEWRPA_API bool ConfigDbCheckPassword(const std::string& dbPath, std::string& errOut);
 
+// 整库解密导出明文 sqlite 文件（调试用：可用 DB Browser 等工具直接打开）。
+// 注意：导出的明文库内仍含 enc:v1: 字段级密文，且包含敏感数据，注意保管。
+NEWRPA_API bool ConfigDbDecryptToFile(const std::string& dbPath, const std::string& outPath,
+                                      std::string& errOut);
+
 } // namespace util
 } // namespace newrpa

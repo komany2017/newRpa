@@ -63,6 +63,7 @@ Usage:
   newrpa.exe verify --value 数据 --signature BASE64   RSA 公钥验签
   newrpa.exe config-import --from OLD.json [--config CONFIG.db]   JSON 迁移到加密 db
   newrpa.exe config-export --to OUT.json [--config CONFIG.db]    加密 db 导出 JSON（调试用）
+  newrpa.exe config-decrypt --to OUT.db [--config CONFIG.db]     解密导出明文 sqlite（DB Browser 可打开）
 
 Actions:
   all-accounts  所有账号: 历史交易(增量,优先)/当日交易/余额/回单
@@ -572,6 +573,21 @@ int MainConfigExport(const Args& args) {
     return 0;
 }
 
+// 解密导出明文 sqlite（调试用：DB Browser 等工具可直接打开；导出文件含敏感数据）
+int MainConfigDecrypt(const Args& args) {
+    if (args.toFile.empty()) {
+        spdlog::error("config-decrypt: 需要 --to OUT.db");
+        return 1;
+    }
+    std::string err;
+    if (!newrpa::util::ConfigDbDecryptToFile(args.config, args.toFile, err)) {
+        spdlog::error("config-decrypt: {}", err);
+        return 1;
+    }
+    std::cout << "decrypted -> " << args.toFile << " (明文 sqlite，请勿提交/外传)" << std::endl;
+    return 0;
+}
+
 // ----------------------------------------------------------------------------
 
 int main(int argc, char** argv) {
@@ -587,6 +603,7 @@ int main(int argc, char** argv) {
     if (args.cmd == "init") return MainInit(args.config);
     if (args.cmd == "config-import") return MainConfigImport(args);
     if (args.cmd == "config-export") return MainConfigExport(args);
+    if (args.cmd == "config-decrypt") return MainConfigDecrypt(args);
     if (args.cmd == "chrome") return MainChrome(args, newrpa::util::LoadConfig(args.config));
 
     auto cfg = newrpa::util::LoadConfig(args.config);

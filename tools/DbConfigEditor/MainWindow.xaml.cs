@@ -29,7 +29,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         _dbPath = dbPath;
         _password = password;
-        _tempPath = Path.Combine(Path.GetTempPath(), "newrpa_edit_" + Guid.NewGuid().ToString("N") + ".db");
+        _tempPath = DbCrypto.MakeTempPath(dbPath);
 
         DbPathText.Text = "数据库: " + dbPath;
         try

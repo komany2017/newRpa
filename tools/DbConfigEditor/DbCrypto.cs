@@ -31,6 +31,24 @@ internal static class DbCrypto
         return string.IsNullOrEmpty(v) ? DefaultPassword : v;
     }
 
+    /// <summary>
+    /// 选一个可写的临时文件路径：首选 db 同目录（与 C++ ConfigDb 的 .dec.tmp 一致，
+    /// 避开部分机器 %TEMP% 根目录的 ACL 限制），不可写则回退 %TEMP%。
+    /// </summary>
+    public static string MakeTempPath(string dbPath)
+    {
+        try
+        {
+            var p = dbPath + ".edit.tmp";
+            using (var fs = new FileStream(p, FileMode.Create, FileAccess.Write, FileShare.None)) { }
+            File.Delete(p);
+            return p;
+        }
+        catch (UnauthorizedAccessException) { }
+        catch (IOException) { }
+        return Path.Combine(Path.GetTempPath(), "newrpa_edit_" + Guid.NewGuid().ToString("N") + ".db");
+    }
+
     public static byte[] DeriveKey(string password, byte[] salt)
     {
         using var pbkdf2 = new Rfc2898DeriveBytes(
