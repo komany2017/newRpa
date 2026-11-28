@@ -34,3 +34,7 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 .vscode/ipch/
+
+# .NET 构建产物
+tools/DbConfigEditor/bin/
+tools/DbConfigEditor/obj/
