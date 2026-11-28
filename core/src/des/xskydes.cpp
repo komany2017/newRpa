@@ -33,7 +33,7 @@ enum
     PAD_PKCS_7		//PKCS7填充：数据长度除8余数为n,以(8-n)补足为8的倍数
 };
 
-typedef unsigned char(*PSubKey)[16][48];
+using PSubKey = unsigned char(*)[16][48];
 
 ////////////////////////////////////////////////////////////////////////
 // initial permutation IP
@@ -458,7 +458,7 @@ int string_to_value(char in[], char out[])
         buf[0] = in[i * 2];
         buf[1] = in[i * 2 + 1];
         buf[2] = '\0';
-        out[i] = (char)strtol(buf, NULL, 16);
+        out[i] = (char)strtol(buf, nullptr, 16);
     }
     out[i] = 0;
     return len_out;

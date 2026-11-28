@@ -20,7 +20,7 @@ int DesBase64::BASE64_Encode(const unsigned char* inputBuffer,
 {
     int i;
     unsigned char b0, b1, b2;
-    if (outputBuffer != NULL)
+    if (outputBuffer != nullptr)
     {
         for (i = inputCount; i > 0; i -= 3)
         {
@@ -82,7 +82,7 @@ int DesBase64::BASE64_Decode(const char* inputBuffer, int inputCount,
     INT i, j;
     BYTE b[4];
     TCHAR ch;
-    if ((inputBuffer == NULL) || (inputCount < 0))
+    if ((inputBuffer == nullptr) || (inputCount < 0))
     {
         return -1;    // 参数错误
     }
@@ -132,7 +132,7 @@ int DesBase64::BASE64_Decode(const char* inputBuffer, int inputCount,
     {
         return -2;    // 数据错误
     }
-    if (outputBuffer != NULL)
+    if (outputBuffer != nullptr)
     {
         for (i = 0; i < inputCount; i += 4)
         {

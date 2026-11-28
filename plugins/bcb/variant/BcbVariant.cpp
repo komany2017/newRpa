@@ -1,5 +1,6 @@
 // P4：查询版/演示版差异实现，路由、tag、回单模式与旧代码逐字一致。
 #include "BcbVariant.h"
+#include <memory>
 #include <spdlog/spdlog.h>
 #include <cstdlib>
 
@@ -63,8 +64,8 @@ BcbDemoVariant::ExportReceipts(strategy::IBcbAutomationHost& h,
 
 std::unique_ptr<BcbVariant> MakeVariantForLoginUrl(const std::string& loginUrl) {
     if (loginUrl.find("version=query") != std::string::npos)
-        return std::unique_ptr<BcbVariant>(new BcbQueryVariant());
-    return std::unique_ptr<BcbVariant>(new BcbDemoVariant());
+        return std::make_unique<BcbQueryVariant>();
+    return std::make_unique<BcbDemoVariant>();
 }
 
 } // namespace variant

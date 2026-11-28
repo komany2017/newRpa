@@ -1,3 +1,4 @@
+#include <memory>
 // ============================================================================
 // HidInput 实现 —— 公共硬件输入门面（键盘盒子 + 鼠标盒子 + 焦点/点击/输入策略）
 //
@@ -191,8 +192,8 @@ struct HidInput::Impl {
     }
 };
 
-HidInput::HidInput() : d_(new Impl()) {}
-HidInput::HidInput(cdp::CDPSession* session) : d_(new Impl()) {
+HidInput::HidInput() : d_(std::make_unique<Impl>()) {}
+HidInput::HidInput(cdp::CDPSession* session) : d_(std::make_unique<Impl>()) {
     d_->session = session;
 }
 HidInput::~HidInput() { Close(); }

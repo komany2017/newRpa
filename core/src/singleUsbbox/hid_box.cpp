@@ -20,19 +20,19 @@ namespace {
 
 // ---------------------------------------------------------------- 系统函数
 // 用显式函数指针类型声明，不引用导入库里的任何符号
-typedef BOOLEAN (WINAPI *PFN_GetHidGuid)(LPGUID);
-typedef BOOLEAN (WINAPI *PFN_GetAttributes)(HANDLE, PHIDD_ATTRIBUTES);
-typedef BOOLEAN (WINAPI *PFN_GetPreparsedData)(HANDLE, PHIDP_PREPARSED_DATA*);
-typedef NTSTATUS(WINAPI *PFN_HidP_GetCaps)(PHIDP_PREPARSED_DATA, PHIDP_CAPS);
-typedef BOOLEAN (WINAPI *PFN_FreePreparsedData)(PHIDP_PREPARSED_DATA);
-typedef BOOLEAN (WINAPI *PFN_SetFeature)(HANDLE, PVOID, ULONG);
-typedef BOOLEAN (WINAPI *PFN_GetFeature)(HANDLE, PVOID, ULONG);
+using PFN_GetHidGuid = BOOLEAN (WINAPI*)(LPGUID);
+using PFN_GetAttributes = BOOLEAN (WINAPI*)(HANDLE, PHIDD_ATTRIBUTES);
+using PFN_GetPreparsedData = BOOLEAN (WINAPI*)(HANDLE, PHIDP_PREPARSED_DATA*);
+using PFN_HidP_GetCaps = NTSTATUS (WINAPI*)(PHIDP_PREPARSED_DATA, PHIDP_CAPS);
+using PFN_FreePreparsedData = BOOLEAN (WINAPI*)(PHIDP_PREPARSED_DATA);
+using PFN_SetFeature = BOOLEAN (WINAPI*)(HANDLE, PVOID, ULONG);
+using PFN_GetFeature = BOOLEAN (WINAPI*)(HANDLE, PVOID, ULONG);
 
-typedef HDEVINFO(WINAPI *PFN_GetClassDevs)(const GUID*, PCSTR, HWND, DWORD);
-typedef BOOL    (WINAPI *PFN_EnumInterfaces)(HDEVINFO, PSP_DEVINFO_DATA, const GUID*, DWORD, PSP_DEVICE_INTERFACE_DATA);
-typedef BOOL    (WINAPI *PFN_GetInterfaceDetail)(HDEVINFO, PSP_DEVICE_INTERFACE_DATA,
+using PFN_GetClassDevs = HDEVINFO (WINAPI*)(const GUID*, PCSTR, HWND, DWORD);
+using PFN_EnumInterfaces = BOOL (WINAPI*)(HDEVINFO, PSP_DEVINFO_DATA, const GUID*, DWORD, PSP_DEVICE_INTERFACE_DATA);
+using PFN_GetInterfaceDetail = BOOL (WINAPI*)(HDEVINFO, PSP_DEVICE_INTERFACE_DATA,
                                                  PSP_DEVICE_INTERFACE_DETAIL_DATA_A, DWORD, PDWORD, PSP_DEVINFO_DATA);
-typedef BOOL    (WINAPI *PFN_DestroyDevInfo)(HDEVINFO);
+using PFN_DestroyDevInfo = BOOL (WINAPI*)(HDEVINFO);
 
 struct Api
 {

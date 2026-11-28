@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>DbConfigEditor</AssemblyName>
+    <RootNamespace>DbConfigEditor</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- SQLite 读写（与 C++ 侧第 8 版加密 db 相同的表结构） -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.8" />
+  </ItemGroup>
+
+</Project>

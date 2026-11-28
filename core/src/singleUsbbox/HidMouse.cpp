@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdarg>
 #include <cstdlib>
+#include <random>
 #include <cstring>
 #include <cmath>
 #include <algorithm>
@@ -23,15 +24,15 @@ void bindFn(HMODULE mod, Fn& slot, const char* name)
 }
 
 // 动态加载的 API 指针
-typedef void   (WINAPI* PFN_HidGuid)(LPGUID);
-typedef BOOLEAN(WINAPI* PFN_HidAttr)(HANDLE, PVOID);
-typedef BOOLEAN(WINAPI* PFN_HidFeature)(HANDLE, PVOID, ULONG);
-typedef HDEVINFO(WINAPI* PFN_GetClassDevs)(LPGUID, LPCSTR, HWND, DWORD);
-typedef BOOL   (WINAPI* PFN_EnumIf)(HDEVINFO, PSP_DEVINFO_DATA, LPGUID, DWORD, PSP_DEVICE_INTERFACE_DATA);
+using PFN_HidGuid = void (WINAPI*)(LPGUID);
+using PFN_HidAttr = BOOLEAN (WINAPI*)(HANDLE, PVOID);
+using PFN_HidFeature = BOOLEAN (WINAPI*)(HANDLE, PVOID, ULONG);
+using PFN_GetClassDevs = HDEVINFO (WINAPI*)(LPGUID, LPCSTR, HWND, DWORD);
+using PFN_EnumIf = BOOL (WINAPI*)(HDEVINFO, PSP_DEVINFO_DATA, LPGUID, DWORD, PSP_DEVICE_INTERFACE_DATA);
 // 真实签名 6 个参数：(hdevinfo, ifd, detail, detailSize, requiredSize, deviceInfoData)
-typedef BOOL   (WINAPI* PFN_GetIfDetail)(HDEVINFO, PSP_DEVICE_INTERFACE_DATA,
+using PFN_GetIfDetail = BOOL (WINAPI*)(HDEVINFO, PSP_DEVICE_INTERFACE_DATA,
                                          PSP_DEVICE_INTERFACE_DETAIL_DATA_A, DWORD, PDWORD, PSP_DEVINFO_DATA);
-typedef BOOL   (WINAPI* PFN_DestroyList)(HDEVINFO);
+using PFN_DestroyList = BOOL (WINAPI*)(HDEVINFO);
 
 struct HidApi {
     HMODULE hid = nullptr, setup = nullptr;
@@ -128,7 +129,7 @@ void HidMouse::enableDpiAwareness()
 {
     HMODULE sh = LoadLibraryA("shcore.dll");
     if (sh) {
-        typedef HRESULT(WINAPI* PFN)(int);
+        using PFN = HRESULT (WINAPI*)(int);
         PFN set = nullptr;
         bindFn(sh, set, "SetProcessDpiAwareness");
         if (set) set(2);
@@ -160,7 +161,7 @@ bool HidMouse::open(int vid, int pid)
     // 系统 DPI
     HMODULE u32 = LoadLibraryA("user32.dll");
     if (u32) {
-        typedef UINT(WINAPI* PFN_GetDpi)();
+        using PFN_GetDpi = UINT (WINAPI*)();
         PFN_GetDpi getDpi = nullptr;
         bindFn(u32, getDpi, "GetDpiForSystem");
         if (getDpi) m_dpi = static_cast<int>(getDpi());
@@ -242,7 +243,7 @@ void HidMouse::currentPos(int& x, int& y)
 void HidMouse::drain()
 {
     if (m_h == INVALID_HANDLE_VALUE || !m_hid) return;
-    typedef BOOLEAN(WINAPI* PFN_GetFeature)(HANDLE, PVOID, ULONG);
+    using PFN_GetFeature = BOOLEAN (WINAPI*)(HANDLE, PVOID, ULONG);
     PFN_GetFeature pGet = nullptr;
     FARPROC p = GetProcAddress(m_hid, "HidD_GetFeature");
     if (p) memcpy(&pGet, &p, sizeof(pGet));
@@ -260,7 +261,7 @@ void HidMouse::drain()
 void HidMouse::drainFast()
 {
     if (m_h == INVALID_HANDLE_VALUE || !m_hid) return;
-    typedef BOOLEAN(WINAPI* PFN_GetFeature)(HANDLE, PVOID, ULONG);
+    using PFN_GetFeature = BOOLEAN (WINAPI*)(HANDLE, PVOID, ULONG);
     PFN_GetFeature pGet = nullptr;
     FARPROC p = GetProcAddress(m_hid, "HidD_GetFeature");
     if (p) memcpy(&pGet, &p, sizeof(pGet));
@@ -376,8 +377,9 @@ bool HidMouse::dragRelativeCss(double startCssX, double startCssY, double deltaC
     for (int i = 1; i <= steps; ++i) {
         double t = static_cast<double>(i) / steps;
         double ease = t * t * (3.0 - 2.0 * t);
-        double jitterX = (static_cast<double>(std::rand()) / RAND_MAX - 0.5) * 1.0;
-        double jitterY = (static_cast<double>(std::rand()) / RAND_MAX - 0.5) * 1.6;
+        static thread_local std::mt19937 rng(std::random_device{}());
+        double jitterX = std::uniform_real_distribution<double>(-0.5, 0.5)(rng) * 1.0;
+        double jitterY = std::uniform_real_distribution<double>(-0.5, 0.5)(rng) * 1.6;
         double dx = deltaCss * ease + jitterX;
         double dy = jitterY;
         int px = static_cast<int>(cssToPhysX(startCssX + dx));
@@ -385,7 +387,7 @@ bool HidMouse::dragRelativeCss(double startCssX, double startCssY, double deltaC
         if (!moveTo(px, py)) { leftUp(); return false; }
         int delay = minDelayMs;
         if (maxDelayMs > minDelayMs)
-            delay += std::rand() % (maxDelayMs - minDelayMs + 1);
+            delay += std::uniform_int_distribution<int>(0, maxDelayMs - minDelayMs)(rng);
         Sleep(delay);
     }
     Sleep(120);

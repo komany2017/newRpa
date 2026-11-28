@@ -16,6 +16,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <random>
 #include <cstring>
 #include <string>
 
@@ -241,7 +242,10 @@ void jitter(int baseMs)
     if (baseMs <= 0) return;
     const int lo = baseMs / 2 > 0 ? baseMs / 2 : 1;
     const int span = baseMs - lo + 1;
-    Sleep(static_cast<DWORD>(lo + (span > 1 ? std::rand() % span : 0)));
+    static thread_local std::mt19937 rng(std::random_device{}());
+    const int extra = span > 1
+        ? std::uniform_int_distribution<int>(0, span - 1)(rng) : 0;
+    Sleep(static_cast<DWORD>(lo + extra));
 }
 
 } // namespace
