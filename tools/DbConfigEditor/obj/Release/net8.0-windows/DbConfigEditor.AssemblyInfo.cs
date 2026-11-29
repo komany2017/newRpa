@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("DbConfigEditor")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+f4da38e3ab4859bd526520d6ca3ea156a3a2472c")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+a1542006f30980b26640516b780f7610874a18b3")]
 [assembly: System.Reflection.AssemblyProductAttribute("DbConfigEditor")]
 [assembly: System.Reflection.AssemblyTitleAttribute("DbConfigEditor")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

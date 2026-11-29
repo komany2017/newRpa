@@ -13,7 +13,14 @@ internal sealed class ConfigRepository : IDisposable
 
     public ConfigRepository(string plainDbPath)
     {
-        var csb = new SqliteConnectionStringBuilder { DataSource = plainDbPath, Mode = SqliteOpenMode.ReadWriteCreate };
+        // Pooling=False 关键：Dispose 必须真正关闭文件句柄，
+        // 否则连接池持有临时 sqlite 文件，导致加密写回时 "file being used by another process"
+        var csb = new SqliteConnectionStringBuilder
+        {
+            DataSource = plainDbPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false
+        };
         _conn = new SqliteConnection(csb.ToString());
         _conn.Open();
         EnsureSchema();

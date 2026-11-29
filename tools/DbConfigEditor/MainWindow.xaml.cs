@@ -18,6 +18,9 @@ public partial class MainWindow : Window
     private ConfigRepository? _repo;
     private bool _saved;
     private bool _closingHandled;
+    public bool LoadFailed { get; private set; }
+
+    private byte[]? _aesKeyBytes; // crypto.aesKey 原始密钥（银行密码 enc:v1: 加解密用）
 
     private readonly ObservableCollection<BankRow> _banks = new();
     private readonly ObservableCollection<HttpTaskRow> _httpTasks = new();
@@ -32,19 +35,23 @@ public partial class MainWindow : Window
         _tempPath = DbCrypto.MakeTempPath(dbPath);
 
         DbPathText.Text = "数据库: " + dbPath;
+        DbCrypto.AppendTrace("ctor: begin decrypt");
         try
         {
             DbCrypto.DecryptFile(_dbPath, _tempPath, _password);
+            DbCrypto.AppendTrace("ctor: decrypt ok");
             _repo = new ConfigRepository(_tempPath);
+            DbCrypto.AppendTrace("ctor: repo ok");
             LoadAll();
+            DbCrypto.AppendTrace("ctor: loadall ok");
         }
         catch (Exception ex)
         {
             _repo?.Dispose();
             _repo = null;
-            MessageBox.Show("加载失败: " + ex.Message, "错误", MessageBoxButton.OK, MessageBoxImage.Error);
-            _closingHandled = true; // 不写回
-            Close();
+            LoadFailed = true;
+            DbCrypto.AppendErrorLog("MainWindow.ctor", ex);
+            MessageBox.Show("加载失败: " + ex, "错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -67,16 +74,29 @@ public partial class MainWindow : Window
             AesKey.Text = c.AesKey;
             RsaPrivate.Text = c.RsaPrivate;
             RsaPublic.Text = c.RsaPublic;
+            _aesKeyBytes = DbCrypto.ParseAesKeyHex(c.AesKey);
         }
 
         var o = _repo.GetOcr();
         if (o != null)
         {
-            OcrUser.Text = o.User;
-            OcrPass.Text = o.Pass;
+            OcrUser.Text = DbCrypto.DecryptV1(o.User, _aesKeyBytes);
+            OcrPass.Text = DbCrypto.DecryptV1(o.Pass, _aesKeyBytes);
             OcrSoftId.Text = o.SoftId;
             OcrUrl.Text = o.Url;
             OcrCodeType.Text = o.CodeType;
+        }
+
+        // 银行密码/证书密码解密为明文展示（保存时自动加密回写）
+        if (_aesKeyBytes != null)
+        {
+            foreach (var b in _banks)
+            {
+                b.Password = DbCrypto.DecryptV1(b.Password, _aesKeyBytes);
+                b.CertPassword = DbCrypto.DecryptV1(b.CertPassword, _aesKeyBytes);
+            }
+            BankGrid.Items.Refresh(); // 刷新网格显示明文
+            if (SelectedBank != null) ShowBankDetail(SelectedBank);
         }
 
         RefreshListGrid();
@@ -86,6 +106,16 @@ public partial class MainWindow : Window
         SettingGrid.ItemsSource = _settings;
 
         StatusText.Text = $"已加载 {_banks.Count} 个银行 / {_httpTasks.Count} 个 HTTP 任务";
+    }
+
+    // 保存前把明文密码加密回 enc:v1:（空值保持空；密钥缺失时保持原值）
+    private void EnsureEncryptedBank(BankRow b)
+    {
+        if (_aesKeyBytes == null) return;
+        if (!b.Password.StartsWith("enc:v1:", StringComparison.Ordinal) && b.Password.Length > 0)
+            b.Password = DbCrypto.EncryptV1(b.Password, _aesKeyBytes);
+        if (!b.CertPassword.StartsWith("enc:v1:", StringComparison.Ordinal) && b.CertPassword.Length > 0)
+            b.CertPassword = DbCrypto.EncryptV1(b.CertPassword, _aesKeyBytes);
     }
 
     private void RefreshListGrid()
@@ -104,7 +134,7 @@ public partial class MainWindow : Window
         if (_repo == null) return false;
         try
         {
-            foreach (var b in _banks) _repo.UpsertBank(b);
+            foreach (var b in _banks) { EnsureEncryptedBank(b); _repo.UpsertBank(b); }
             foreach (var t in _httpTasks) _repo.UpsertHttpTask(t);
             foreach (var s in _settings) _repo.UpsertSetting(s);
             foreach (var it in _listItems) _repo.UpsertStringListItem(it);
@@ -115,7 +145,8 @@ public partial class MainWindow : Window
                 RsaPublic = RsaPublic.Text.Trim() });
 
             _repo.UpsertOcr(new OcrRow {
-                User = OcrUser.Text.Trim(), Pass = OcrPass.Text.Trim(),
+                User = _aesKeyBytes != null ? DbCrypto.EncryptV1(OcrUser.Text.Trim(), _aesKeyBytes) : OcrUser.Text.Trim(),
+                Pass = _aesKeyBytes != null ? DbCrypto.EncryptV1(OcrPass.Text.Trim(), _aesKeyBytes) : OcrPass.Text.Trim(),
                 SoftId = OcrSoftId.Text.Trim(), Url = OcrUrl.Text.Trim(),
                 CodeType = OcrCodeType.Text.Trim() });
             return true;
@@ -134,6 +165,7 @@ public partial class MainWindow : Window
         {
             _repo?.Dispose();  // 关闭 sqlite 连接，确保数据落盘到临时文件
             _repo = null;
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); // 兜底：清掉可能残留的池化句柄
             DbCrypto.EncryptFile(_tempPath, _dbPath, _password);
             _saved = true;
             return true;
@@ -196,6 +228,8 @@ public partial class MainWindow : Window
         try
         {
             _repo?.Dispose();
+            _repo = null;
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             DbCrypto.DecryptFile(_dbPath, _tempPath, _password);
             _repo = new ConfigRepository(_tempPath);
             _saved = false;
@@ -207,30 +241,121 @@ public partial class MainWindow : Window
         }
     }
 
+    // ---- 银行：主从详情表单 ----
+    private BankRow? SelectedBank => BankGrid.SelectedItem as BankRow;
+
+    private void BankGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        BankDetail.IsEnabled = SelectedBank != null;
+        if (SelectedBank == null) return;
+        ShowBankDetail(SelectedBank);
+    }
+
+    private void ShowBankDetail(BankRow b)
+    {
+        BdBankName.Text = b.BankName;
+        BdDisplayName.Text = b.DisplayName;
+        BdLoginUrl.Text = b.LoginUrl;
+        BdOperatorId.Text = b.OperatorId;
+        BdAccount.Text = b.Account;
+        BdPassword.Text = b.Password;
+        BdCertPassword.Text = b.CertPassword;
+        BdChromePort.Text = b.ChromePort.ToString();
+        BdChromeProfileDir.Text = b.ChromeProfileDir;
+        BdCompany.Text = b.Company;
+        BdNote.Text = b.Note;
+        BdExtraJson.Text = b.ExtraJson;
+    }
+
+    private void BankApply_Click(object sender, RoutedEventArgs e)
+    {
+        var b = SelectedBank;
+        if (b == null || _repo == null) return;
+        if (!int.TryParse(BdChromePort.Text.Trim(), out var port))
+        {
+            MessageBox.Show("Chrome 端口必须是数字。", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(BdBankName.Text.Trim()))
+        {
+            MessageBox.Show("bankName 不能为空。", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+        b.BankName = BdBankName.Text.Trim();
+        b.DisplayName = BdDisplayName.Text.Trim();
+        b.LoginUrl = BdLoginUrl.Text.Trim();
+        b.OperatorId = BdOperatorId.Text.Trim();
+        b.Account = BdAccount.Text.Trim();
+        b.Password = BdPassword.Text.Trim();
+        b.CertPassword = BdCertPassword.Text.Trim();
+        b.ChromePort = port;
+        b.ChromeProfileDir = BdChromeProfileDir.Text.Trim();
+        b.Company = BdCompany.Text.Trim();
+        b.Note = BdNote.Text.Trim();
+        b.ExtraJson = BdExtraJson.Text.Trim();
+        EnsureEncryptedBank(b); // 明文密码加密回 enc:v1:
+        try
+        {
+            _repo.UpsertBank(b);
+            RefreshBankGridRow();
+            StatusText.Text = $"银行 {b.BankName} 已写入（关闭窗口时加密写回 db）";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("写入失败: " + ex.Message, "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void BankRevert_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedBank != null) ShowBankDetail(SelectedBank);
+    }
+
+    private void RefreshBankGridRow()
+    {
+        var sel = BankGrid.SelectedItem;
+        BankGrid.Items.Refresh();
+        BankGrid.SelectedItem = sel;
+    }
+
     private void BankAdd_Click(object sender, RoutedEventArgs e)
     {
         var b = new BankRow { Id = _repo?.NextBankId() ?? 1, BankName = "NEW", DisplayName = "新银行" };
         _banks.Add(b);
         _repo?.UpsertBank(b);
+        RefreshBankGridRow();
         BankGrid.SelectedItem = b;
+        StatusText.Text = $"已新增银行（ID={b.Id}），请在右侧填写字段后点“应用修改”";
     }
 
     private void BankDelete_Click(object sender, RoutedEventArgs e)
     {
-        if (BankGrid.SelectedItem is not BankRow b) return;
-        if (MessageBox.Show($"删除银行 {b.BankName}？", "确认", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (SelectedBank is not BankRow b) return;
+        if (MessageBox.Show($"确定删除银行 {b.BankName}（显示名: {b.DisplayName}）？此操作不可撤销。",
+                            "确认", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
         _repo?.DeleteBank(b.Id);
         _banks.Remove(b);
+        RefreshBankGridRow();
+        BankDetail.IsEnabled = false;
+        StatusText.Text = $"银行 {b.BankName} 已删除";
     }
 
     private void OcrSave_Click(object sender, RoutedEventArgs e)
     {
-        var o = new OcrRow { User = OcrUser.Text.Trim(), Pass = OcrPass.Text.Trim(),
+        if (_repo == null) return;
+        if (_aesKeyBytes == null)
+        {
+            MessageBox.Show("crypto.aesKey 缺失或不是 64 位 hex，无法加密 OCR 凭据。", "错误",
+                            MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+        var o = new OcrRow { User = DbCrypto.EncryptV1(OcrUser.Text.Trim(), _aesKeyBytes),
+                             Pass = DbCrypto.EncryptV1(OcrPass.Text.Trim(), _aesKeyBytes),
                              SoftId = OcrSoftId.Text.Trim(), Url = OcrUrl.Text.Trim(),
                              CodeType = OcrCodeType.Text.Trim() };
-        _repo?.UpsertOcr(o);
-        MessageBox.Show("OCR 配置已写入临时库（关闭窗口时加密写回）。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+        _repo.UpsertOcr(o);
+        MessageBox.Show("OCR 配置已加密写入临时库（关闭窗口时加密写回）。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private void CryptoSave_Click(object sender, RoutedEventArgs e)

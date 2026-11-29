@@ -38,3 +38,5 @@ Desktop.ini
 # .NET 构建产物
 tools/DbConfigEditor/bin/
 tools/DbConfigEditor/obj/
+tools/DbConfigSelfTest/bin/
+tools/DbConfigSelfTest/obj/

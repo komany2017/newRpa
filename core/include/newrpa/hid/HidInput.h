@@ -97,11 +97,23 @@ public:
     // 适合 tabindex=-1 的安全控件（_safepass / cfca 密码框等）。
     bool FocusElement(const std::string& selector, int attempts = 3);
 
+    // 硬件鼠标版聚焦：优先真 HID 点击元素中心（iProtect 等控件会无视
+    // CDP 合成点击，焦点始终不落）；自动打开鼠标盒子并 CDP mousemove
+    // 反推标定 origin；硬件通道不可用时自动退回 CDP 合成点击。
+    bool FocusElementHw(const std::string& selector, int attempts = 3);
+
     // ---------------------------------------------------------------- 键盘
     // 硬件键盘拟人输入（逐字 + 字间随机停顿 + 每 2~4 字一次长顿）。
     // 内部会先 FocusChrome()，输完恢复非置顶。
     bool TypeHw(const std::string& text, int delayMs = 60,
                 bool clearFirst = false);
+
+    // 安全控件专用（iProtect/CFCA）：控件在首次按键时会吞掉一个字符用于激活，
+    // 导致 8 位密码只进 7 位。策略：发一个牺牲字符吸收吞字 → 硬件键盘清空后
+    // 完整重输 → 回读掩码长度校验，不足再来一轮。verifySelector 为空时不校验。
+    bool TypeSecure(const std::string& text,
+                    const std::string& verifySelector = {},
+                    int delayMs = 80);
 
     // CDP char 事件输入（不受前台窗口影响；部分安全控件会拒绝）
     bool TypeCdp(const std::string& text, int perCharMs = 120);

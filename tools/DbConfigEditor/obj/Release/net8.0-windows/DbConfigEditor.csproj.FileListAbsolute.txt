@@ -46,3 +46,4 @@ E:\NewRpa-Next\tools\DbConfigEditor\obj\Release\net8.0-windows\refint\DbConfigEd
 E:\NewRpa-Next\tools\DbConfigEditor\obj\Release\net8.0-windows\DbConfigEditor.pdb
 E:\NewRpa-Next\tools\DbConfigEditor\obj\Release\net8.0-windows\DbConfigEditor.genruntimeconfig.cache
 E:\NewRpa-Next\tools\DbConfigEditor\obj\Release\net8.0-windows\ref\DbConfigEditor.dll
+E:\NewRpa-Next\tools\DbConfigEditor\obj\Release\net8.0-windows\App.baml

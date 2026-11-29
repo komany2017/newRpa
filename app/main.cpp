@@ -262,9 +262,9 @@ int MainListPlugins(const newrpa::util::GlobalConfig& cfg) {
     return 0;
 }
 
-#include "newrpa/core/xskydes.h"
-using namespace DES;
-#define DESPAGE 4096 * 4
+// #include "newrpa/core/xskydes.h"
+// using namespace DES;
+// #define DESPAGE 4096 * 4
 
 int MainRun(const Args& args, const newrpa::util::GlobalConfig& cfg) {
     try {

@@ -364,8 +364,9 @@
                 "--config", "${workspaceFolder}/build-mingw/bin/config.db",
                 "--bank", "KLB",
                 "--action", "curbal",
-                "--no-launch", "--chrome-port", "9333"
+                 "--chrome-port", "9333"
             ],
+
             "cwd": "${workspaceFolder}/build-mingw/bin",
             "environment": [
                 { "name": "PATH", "value": "E:/Workdaddy/mingw64/opt/bin;E:/Workdaddy/mingw64/bin;E:/Workdaddy/mingw32/mingw32/bin;${workspaceFolder}/build-mingw/bin;${workspaceFolder}/build-mingw/bin/plugins;${env:PATH}" },
@@ -393,7 +394,7 @@
                 "--config", "${workspaceFolder}/build-mingw/bin/config.db",
                 "--bank", "KLB",
                 "--action", "curtran",
-                "--no-launch", "--chrome-port", "9333"
+                 "--chrome-port", "9333"
             ],
             "cwd": "${workspaceFolder}/build-mingw/bin",
             "environment": [
@@ -424,7 +425,7 @@
                 "--action", "histran",
                 "--begin", "${input:beginDate}",
                 "--end", "${input:endDate}",
-                "--no-launch", "--chrome-port", "9333"
+                 "--chrome-port", "9333"
             ],
             "cwd": "${workspaceFolder}/build-mingw/bin",
             "environment": [
@@ -455,7 +456,7 @@
                 "--action", "slip",
                 "--begin", "${input:beginDate}",
                 "--end", "${input:endDate}",
-                "--no-launch", "--chrome-port", "9333"
+                 "--chrome-port", "9333"
             ],
             "cwd": "${workspaceFolder}/build-mingw/bin",
             "environment": [

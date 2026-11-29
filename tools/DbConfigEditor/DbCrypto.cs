@@ -34,19 +34,21 @@ internal static class DbCrypto
     /// <summary>
     /// 选一个可写的临时文件路径：首选 db 同目录（与 C++ ConfigDb 的 .dec.tmp 一致，
     /// 避开部分机器 %TEMP% 根目录的 ACL 限制），不可写则回退 %TEMP%。
+    /// 文件名带唯一后缀，避免多个实例/多次打开互相冲突。
     /// </summary>
     public static string MakeTempPath(string dbPath)
     {
+        var uniq = Guid.NewGuid().ToString("N")[..8];
         try
         {
-            var p = dbPath + ".edit.tmp";
-            using (var fs = new FileStream(p, FileMode.Create, FileAccess.Write, FileShare.None)) { }
+            var p = $"{dbPath}.edit_{uniq}.tmp";
+            using (var fs = new FileStream(p, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { }
             File.Delete(p);
             return p;
         }
         catch (UnauthorizedAccessException) { }
         catch (IOException) { }
-        return Path.Combine(Path.GetTempPath(), "newrpa_edit_" + Guid.NewGuid().ToString("N") + ".db");
+        return Path.Combine(Path.GetTempPath(), $"newrpa_edit_{uniq}_{Guid.NewGuid():N}.db");
     }
 
     public static byte[] DeriveKey(string password, byte[] salt)
@@ -54,6 +56,95 @@ internal static class DbCrypto
         using var pbkdf2 = new Rfc2898DeriveBytes(
             Encoding.UTF8.GetBytes(password), salt, Iterations, HashAlgorithmName.SHA256);
         return pbkdf2.GetBytes(32);
+    }
+
+    /// <summary>
+    /// 阶段追踪日志：追加写到 exe 目录 editor_error.log，定位"窗口没出来卡在哪一步"。
+    /// </summary>
+    public static void AppendTrace(string msg)
+    {
+        try
+        {
+            var log = Path.Combine(AppContext.BaseDirectory, "editor_error.log");
+            File.AppendAllText(log, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {msg}\r\n");
+        }
+        catch { }
+    }
+
+    // ---- 字段级 enc:v1: 加解密（与 C++ Crypto.cpp 一致）----
+    // 格式: enc:v1:<base64( randomIV(16B) || AES-256-CBC-PKCS7(plain) )>，密钥为 32 字节原始 AES key
+
+    /// <summary>64 位 hex → 32 字节原始密钥；格式错误返回 null。</summary>
+    public static byte[]? ParseAesKeyHex(string? hex)
+    {
+        if (string.IsNullOrWhiteSpace(hex) || hex.Length != 64) return null;
+        try
+        {
+            var key = new byte[32];
+            for (int i = 0; i < 32; i++)
+                key[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+            return key;
+        }
+        catch { return null; }
+    }
+
+    private static Aes CreateAes(byte[] key)
+    {
+        var aes = Aes.Create();
+        aes.KeySize = 256;
+        aes.Mode = CipherMode.CBC;
+        aes.Padding = PaddingMode.PKCS7;
+        aes.Key = key;
+        return aes;
+    }
+
+    /// <summary>
+    /// "enc:v1:..." → 明文；空值/明文原样返回（兼容手工配置）。解密失败返回原值。
+    /// </summary>
+    public static string DecryptV1(string? value, byte[]? key)
+    {
+        if (string.IsNullOrEmpty(value) || key == null || !value.StartsWith("enc:v1:", StringComparison.Ordinal))
+            return value ?? "";
+        try
+        {
+            var raw = Convert.FromBase64String(value["enc:v1:".Length..]);
+            if (raw.Length <= 16) return value;
+            using var aes = CreateAes(key);
+            aes.IV = raw[..16];
+            using var dec = aes.CreateDecryptor();
+            var plain = dec.TransformFinalBlock(raw, 16, raw.Length - 16);
+            return Encoding.UTF8.GetString(plain);
+        }
+        catch { return value; }
+    }
+
+    /// <summary>明文 → "enc:v1:..."；空值原样返回；key 为 null 时抛异常由上层提示。</summary>
+    public static string EncryptV1(string plain, byte[] key)
+    {
+        if (string.IsNullOrEmpty(plain)) return plain;
+        var iv = RandomNumberGenerator.GetBytes(IvLen);
+        using var aes = CreateAes(key);
+        aes.IV = iv;
+        using var enc = aes.CreateEncryptor();
+        var ct = enc.TransformFinalBlock(Encoding.UTF8.GetBytes(plain), 0, plain.Length);
+        var buf = new byte[iv.Length + ct.Length];
+        iv.CopyTo(buf, 0);
+        ct.CopyTo(buf, iv.Length);
+        return "enc:v1:" + Convert.ToBase64String(buf);
+    }
+
+    /// <summary>
+    /// 错误日志：追加写到 exe 目录 editor_error.log（GUI 弹窗之外的可追溯记录）。
+    /// </summary>
+    public static void AppendErrorLog(string source, Exception ex)
+    {
+        try
+        {
+            var log = Path.Combine(AppContext.BaseDirectory, "editor_error.log");
+            File.AppendAllText(log,
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{source}] {ex.GetType().Name}: {ex.Message}\r\n{ex.StackTrace}\r\n\r\n");
+        }
+        catch { /* 日志失败不影响主流程 */ }
     }
 
     /// <summary>
@@ -88,7 +179,14 @@ internal static class DbCrypto
     /// </summary>
     public static void EncryptFile(string tempPath, string dbPath, string password)
     {
-        var plain = File.ReadAllBytes(tempPath);
+        // FileShare.ReadWrite：即使本进程/其它进程有残留句柄也能读取
+        byte[] plain;
+        using (var fs = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var ms = new MemoryStream())
+        {
+            fs.CopyTo(ms);
+            plain = ms.ToArray();
+        }
         var salt = RandomNumberGenerator.GetBytes(SaltLen);
         var iv = RandomNumberGenerator.GetBytes(IvLen);
 

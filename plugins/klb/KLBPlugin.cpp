@@ -247,7 +247,8 @@ std::string KLBPlugin::LoginImpl() {
 
     // --- 2 & 3. 聚焦密码控件 + 输密码（公共 HidInput 统一封装）---
     // iProtect 控件 _safepass 的 tabindex=-1，Tab 焦点导航到不了，
-    // 只能按坐标点击控件中心；HidInput::FocusElement 负责点击 + JS focus 兜底。
+    // 且会无视 CDP 合成鼠标点击 → FocusElementHw 用真 HID 鼠标按坐标
+    // 点击控件中心（自动标定 origin），CDP 合成点击自动兜底。
     if (cfg_.password.empty())
         return "error: KLB password not configured";
     std::string pwd = cfg_.password;
@@ -274,7 +275,7 @@ std::string KLBPlugin::LoginImpl() {
                     "document.getElementById('UserId').value='" + uid + "';");
             std::this_thread::sleep_for(std::chrono::milliseconds(800));
         }
-        focused = hw_.FocusElement("#_safepass", 5);
+        focused = hw_.FocusElementHw("#_safepass", 5);
     }
     if (!focused) {
         spdlog::error("[KLB] safepass focus failed, active={}",
@@ -283,9 +284,9 @@ std::string KLBPlugin::LoginImpl() {
     }
     spdlog::info("[KLB] click _safepass -> active={}", hw_.ActiveElement());
 
-    // CDP 合成键盘常被 iProtect 拒绝 → TypeIntoFocused 内部先 CDP、
-    // 不足再回退硬件键盘，并以控件星号数校验实际输入长度
-    if (!hw_.TypeIntoFocused(pwd, "#_safepass")) {
+    // iProtect 聚焦后吞掉第一个按键 → 8 位密码只进 7 位；CDP 合成键被拒。
+    // TypeSecure：牺牲字符吸收吞字 → 硬件键盘清空后完整输入 → 掩码长度校验。
+    if (!hw_.TypeSecure(pwd, "#_safepass", 80)) {
         spdlog::error("[KLB] password input failed: {}", hw_.LastError());
         return "error: password not entered (stars=" +
                std::to_string(hw_.MaskLength("#_safepass")) + ")";

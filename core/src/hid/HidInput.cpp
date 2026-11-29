@@ -142,6 +142,7 @@ struct HidInput::Impl {
     HidMouse    mouse;
     bool kbOpened = false;
     bool mouseOpened = false;
+    bool mouseCalibrated = false;   // origin 是否已用 CDP mousemove 反推标定
     int  keyDelay = 60;
 
     mutable char error[512] = {0};
@@ -167,6 +168,37 @@ struct HidInput::Impl {
     bool EvalBool(const std::string& js, int timeoutMs = 3000) {
         std::string r = EvalStr(js, timeoutMs);
         return r == "true" || r == "1";
+    }
+
+    // origin 标定：页面监听 mousemove 记录 clientX/Y，硬件鼠标移到已知
+    // 物理坐标，反推 origin = phys - css*scale（同 BCB 滑块的做法）。
+    bool CalibrateMouseOrigin() {
+        EvalStr("window.__mp=null;document.addEventListener('mousemove',"
+                "function(e){window.__mp=[e.clientX,e.clientY]},true)");
+        double sx = 0, sy = 0; int cnt = 0;
+        const double probes[][2] = {{900, 600}, {1100, 700}};
+        for (auto& p : probes) {
+            if (!mouse.moveTo((int)p[0], (int)p[1])) continue;
+            SleepMs(300);
+            std::string s = EvalStr("JSON.stringify(window.__mp||[])");
+            if (s.empty()) continue;
+            try {
+                auto j = nlohmann::json::parse(s);
+                if (j.is_array() && j.size() >= 2) {
+                    double cx = j[0].get<double>(), cy = j[1].get<double>();
+                    if (cx != 0 || cy != 0) {
+                        sx += (double)p[0] - cx * mouse.scale();
+                        sy += (double)p[1] - cy * mouse.scale();
+                        ++cnt;
+                    }
+                }
+            } catch (...) {}
+        }
+        if (!cnt) { SetError("mouse origin calibration failed"); return false; }
+        mouse.setOrigin(sx / cnt, sy / cnt);
+        spdlog::info("[HID] mouse origin calibrated=({:.1f},{:.1f})",
+                     mouse.originX(), mouse.originY());
+        return true;
     }
 
     // 逐字符发 CDP char 事件（不受前台窗口影响）
@@ -435,6 +467,75 @@ bool HidInput::FocusElement(const std::string& selector, int attempts) {
     return false;
 }
 
+// 硬件鼠标版聚焦：iProtect 等安全控件会无视 CDP 合成点击（焦点始终
+// 不落密码框），必须用真 HID 鼠标事件点击。硬件通道不可用时自动退回
+// CDP 合成点击；JS focus() 兜底与 FocusElement 相同。
+bool HidInput::FocusElementHw(const std::string& selector, int attempts) {
+    if (attempts < 1) attempts = 1;
+    const std::string wantId =
+        d_->EvalStr("(function(){try{var e=document.querySelector(" +
+                    nlohmann::json(selector).dump() +
+                    ");return e?(e.id||e.tagName):''}catch(x){return ''}})()");
+
+    // 硬件通道准备：鼠标盒子自动打开 + origin 自动标定；任一失败退回 CDP
+    bool hwReady = d_->mouseOpened || OpenMouse(0xC216, 0);
+    if (hwReady && !d_->mouseCalibrated)
+        d_->mouseCalibrated = d_->CalibrateMouseOrigin();
+    if (hwReady && !d_->mouseCalibrated) {
+        spdlog::warn("[HID] hw origin calibration failed, fallback to CDP click");
+        hwReady = false;
+    }
+
+    for (int i = 0; i < attempts; ++i) {
+        double x = 0, y = 0;
+        if (ElementCenter(selector, x, y)) {
+            bool hwClicked = false;
+            if (hwReady && FocusChrome(false, true)) {
+                bool ok = d_->mouse.moveToCss(x, y);
+                if (ok) {
+                    SleepMs(80);
+                    d_->mouse.leftDown();
+                    SleepMs(50);
+                    ok = d_->mouse.leftUp();
+                }
+                d_->mouse.releaseAll();
+                UnpinChromeTopmost();
+                if (ok) {
+                    spdlog::info("[HID] hw click {} at css=({:.0f},{:.0f})",
+                                 selector, x, y);
+                    hwClicked = true;
+                }
+            }
+            if (!hwClicked && d_->session) {
+                try {
+                    cdp::InputDomain in(d_->session);
+                    in.MouseClick(x, y);
+                } catch (...) {}
+            }
+            SleepMs(400);
+        }
+        std::string active = ActiveElement();
+        if (!wantId.empty() && active == wantId) return true;
+        // 兼容控件把焦点落在外层 id 上的情况（如 _safepass / safepass）
+        if (!active.empty() && active != "none" && active != "BODY" &&
+            active != "HTML" &&
+            (wantId.find(active) != std::string::npos ||
+             active.find(wantId) != std::string::npos)) {
+            return true;
+        }
+
+        // JS focus() 兜底
+        d_->EvalStr("(function(){try{var e=document.querySelector(" +
+                    nlohmann::json(selector).dump() +
+                    ");if(e){e.focus();return 'ok'}}catch(x){}return 'no'})()");
+        SleepMs(250);
+        active = ActiveElement();
+        if (!wantId.empty() && active == wantId) return true;
+    }
+    spdlog::warn("[HID] 焦点未落到 {}（active={}）", selector, ActiveElement());
+    return false;
+}
+
 // ----------------------------------------------------------------------------
 // 键盘
 // ----------------------------------------------------------------------------
@@ -488,6 +589,57 @@ bool HidInput::TypeHw(const std::string& text, int delayMs, bool clearFirst) {
     UnpinChromeTopmost();
     spdlog::info("[HID] 硬件键盘输入 chars={} ok={}", w.size(), ok);
     return ok;
+}
+
+// 安全控件输入：iProtect/CFCA 在聚焦后吞掉第一个按键（用于激活加密模块），
+// 导致 N 位密码只进 N-1 位。CDP 合成键对此类控件无效，必须走硬件键盘。
+// 流程：牺牲字符吸收吞字 → 清空 → 完整输入 → 回读掩码长度，不足再重来。
+// 每轮都先清空，避免上一轮残留导致字符叠加、内容错乱。
+bool HidInput::TypeSecure(const std::string& text,
+                          const std::string& verifySelector, int delayMs) {
+    if (text.empty()) {
+        d_->SetError("empty text");
+        return false;
+    }
+    const int want = static_cast<int>(text.size());
+    const bool canVerify = !verifySelector.empty();
+
+    // 预热：控件聚焦后吞掉的第一个按键，用一个牺牲字符承接（复用密码首字符，
+    // 避免额外字符集）。随后清空，保证不带入残留；控件已激活，不再吞真密码。
+    std::string warm(1, text[0]);
+    if (!TypeHw(warm, delayMs, /*clearFirst=*/true)) return false;
+    SleepMs(150);
+    spdlog::debug("[HID] 安全控件预热字符已发送（吸收首字符吞字）");
+
+    for (int round = 0; round < 3; ++round) {
+        // 每轮先清空：无掩码读取能力时也能保证不带入上一轮残留
+        if (!TypeHw(text, delayMs, /*clearFirst=*/true)) return false;
+
+        if (!canVerify) {
+            spdlog::info("[HID] 安全控件输入完成（无校验，round={}）", round + 1);
+            return true;
+        }
+
+        SleepMs(500);
+        int entered = MaskLength(verifySelector);
+        spdlog::info("[HID] 安全控件输入 round={} entered={}/{}",
+                     round + 1, entered, want);
+        if (entered >= want) {
+            spdlog::info("[HID] 安全控件输入长度校验通过 ({}/{})", entered, want);
+            return true;
+        }
+        if (entered < 0) {
+            // 读不到掩码：无法校验，采信硬件键盘（真扫描码）发送结果
+            spdlog::warn("[HID] 安全控件无可读掩码，采信硬件键盘结果");
+            return true;
+        }
+        spdlog::warn("[HID] 安全控件输入不足 ({}/{}), 清空重输", entered, want);
+    }
+
+    d_->SetError("secure typed length mismatch");
+    spdlog::error("[HID] 安全控件输入最终失败，实际={}/{}",
+                  MaskLength(verifySelector), want);
+    return false;
 }
 
 bool HidInput::TypeCdp(const std::string& text, int perCharMs) {
