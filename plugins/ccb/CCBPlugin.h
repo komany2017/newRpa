@@ -23,6 +23,7 @@
 // ============================================================================
 
 #include "newrpa/plugin/IBankPlugin.h"
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/cdp/CDPSession.h"
 #include "newrpa/cdp/CDPDomains.h"
 #include "newrpa/chrome/ChromeBrowser.h"
@@ -68,18 +69,18 @@ public:
 private:
     // ---- 基础 ----
     std::string LoginImpl();
-    std::string EvalStr(const std::string& js, int timeoutMs = 15000);
-    bool        EvalBool(const std::string& js, int timeoutMs = 5000);
+    std::string EvalStr(const std::string& js, int timeoutMs = arch::tuning::kUrlWaitMs);
+    bool        EvalBool(const std::string& js, int timeoutMs = arch::tuning::kMenuWaitMs);
 
     // ---- 框架页操作 ----
     // 调 taskBar.createWin 打开功能页；iframe id 为 win_<code>
     bool OpenFunc(const std::string& code, const std::string& title,
                   const std::string& url, int waitMs = 8000);
     // 等 iframe 就绪（contentDocument 可访问且 body 有文本）
-    bool WaitFrame(const std::string& code, int timeoutMs = 15000);
+    bool WaitFrame(const std::string& code, int timeoutMs = arch::tuning::kUrlWaitMs);
     // 在功能页 iframe 内执行 JS，返回字符串结果
     std::string EvalInFrame(const std::string& code, const std::string& js,
-                            int timeoutMs = 20000);
+                            int timeoutMs = arch::tuning::kWorkflowTimeoutMs);
 
     // ---- 业务 ----
     // 打开活期账户页并勾选账户，返回是否成功

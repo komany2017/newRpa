@@ -7,6 +7,7 @@
 // ============================================================================
 
 #include "newrpa/arch/Result.h"
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/plugin/IBankPlugin.h"
 
 #include <memory>
@@ -36,7 +37,7 @@ struct CaptchaContext {
     CaptchaKind         kind = CaptchaKind::None;
     std::string         prompt;             // 页面提示文本，如 "请依次点击 XX"
     std::string         imageDataUrl;       // 验证码图片 dataURL（可选）
-    int                 timeoutMs = 300000; // 人工介入默认 5 分钟
+    int                 timeoutMs = tuning::kHumanWatchdogMs; // 人工介入默认 5 分钟
 };
 
 struct ICaptchaSolver {

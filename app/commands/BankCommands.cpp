@@ -5,6 +5,9 @@
 
 #include "BankCommands.h"
 
+#include "BatchRunner.h"
+#include "newrpa/util/AuditLog.h"
+
 #include "newrpa/net/CookieJar.h"
 #include "newrpa/net/HttpSession.h"
 
@@ -215,12 +218,12 @@ arch::ResultVoid SniffCommand::execute(arch::AppContext& ctx) {
     spdlog::info("[SNIFF] Login: {}", r);
     if (r == "ok" || r == "already logged in") {
         (void)ctx.bankPlugin->GetCurBal();
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(arch::tuning::kPlusSettleMs));
         (void)ctx.bankPlugin->GetCurTran();
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(arch::tuning::kPlusSettleMs));
         plugin::DateRange dr{"2026-11-01", "2026-11-20"};
         (void)ctx.bankPlugin->GetHisTran(dr);
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(arch::tuning::kPlusSettleMs));
     }
 
     try {
@@ -274,7 +277,9 @@ arch::ResultVoid HttpSessionCommand::execute(arch::AppContext& ctx) {
     const fs::path stateDir = ctx.state.Root();
     std::error_code mkEc;
     fs::create_directories(stateDir, mkEc);
-    fs::path cookiePath = ctx.state.CookieFile(ctx.bank.bankName);
+    // 用实例标识命名：同名银行的两个账号各存一份 Cookie，
+    // 老配置未填 instanceId 时自动回退成 bankName，文件名与以前一致。
+    fs::path cookiePath = ctx.state.CookieFile(ctx.bank.InstanceKey());
 
     CookieJar jar;
     bool reused = false;
@@ -335,7 +340,7 @@ arch::ResultVoid HttpSessionCommand::execute(arch::AppContext& ctx) {
         }
     }
     if (origin.empty())
-        origin = "https://cbank.bankofbeijing.com.cn:9081";
+        origin = arch::tuning::kBobOriginDemo;
     spdlog::info("[HTTP-SESSION] origin={}, cookies={}", origin, jar.size());
 
     std::vector<HttpTask> tasks;
@@ -387,7 +392,176 @@ std::unique_ptr<arch::CommandBus> MakeBankCommandBus() {
     bus->Register(std::make_unique<SniffCommand>());
     bus->Register(std::make_unique<HttpDirectCommand>());
     bus->Register(std::make_unique<HttpSessionCommand>());
+    bus->Register(std::make_unique<BatchCommand>());
     return bus;
+}
+
+// ---------------------------------------------------------------------------
+// batch —— 多银行批量巡检（生产者 / 消费者，单消费者串行）
+// ---------------------------------------------------------------------------
+
+arch::ResultVoid BatchCommand::execute(arch::AppContext& ctx) {
+    if (!ctx.globalConfig) {
+        spdlog::error("[BATCH] 缺少全局配置，无法执行批量巡检");
+        return SilentFail("batch.no_config");
+    }
+    const util::GlobalConfig& cfg = *ctx.globalConfig;
+
+    if (cfg.banks.empty()) {
+        spdlog::error("[BATCH] 配置里没有银行，abort");
+        return SilentFail("batch.no_bank");
+    }
+
+    BatchOptions opts = LoadBatchOptions(cfg);
+    const std::string onlyBank = ctx.bank.bankName;   // 空 = 全部银行
+    auto queue = BuildBatchQueue(cfg, onlyBank);
+
+    if (queue.empty()) {
+        spdlog::error("[BATCH] 没有可执行的任务（银行 '{}' 不在配置中？）",
+                      onlyBank.empty() ? "<all>" : onlyBank);
+        return SilentFail("batch.empty_queue");
+    }
+
+    if (onlyBank.empty()) {
+        spdlog::info("[BATCH] 模式: 全量巡检 —— {} 家银行 × 4 类任务 = {} 个任务/轮",
+                     cfg.banks.size(), queue.size());
+    } else {
+        spdlog::info("[BATCH] 模式: 单银行 —— {} 的 4 类任务 = {} 个任务/轮",
+                     onlyBank, queue.size());
+    }
+
+    // 调度模式说明：每日时刻优先，其次是固定间隔
+    if (opts.UseDailyTimes()) {
+        std::string joined;
+        for (const auto& t : opts.dailyTimes) {
+            if (!joined.empty()) joined += "、";
+            joined += t;
+        }
+        spdlog::info("[BATCH] 调度: 每日定时 [{}] | 轮数 {} | 历史回溯 {} 天",
+                     joined,
+                     opts.rounds == 0 ? std::string("无限") : std::to_string(opts.rounds),
+                     opts.intervalDays);
+    } else {
+        spdlog::info("[BATCH] 调度: 固定间隔 {} 秒（{} 分钟）| 轮数 {} | 历史回溯 {} 天",
+                     opts.intervalSec, opts.intervalSec / 60,
+                     opts.rounds == 0 ? std::string("无限") : std::to_string(opts.rounds),
+                     opts.intervalDays);
+    }
+
+    // 常驻运行时让 Ctrl+C 变成「跑完当前任务再退出」，而不是暴力杀进程
+    const bool resident = (opts.rounds == 0);
+    if (resident) {
+        InstallStopHandler();
+        spdlog::info("[BATCH] 常驻模式已启动，按 Ctrl+C 可优雅退出"
+                     "（等待期间立即响应，执行任务期间会在本轮结束后退出）");
+    }
+
+    // 审计日志：必须在写第一条记录之前打开，否则 Write() 会静默丢弃。
+    // 打开失败不阻断巡检，只是没有审计留痕。
+    if (opts.auditEnabled) {
+        if (!util::GlobalAudit().Open()) {
+            spdlog::warn("[BATCH] 审计日志打开失败，本次不记录审计（巡检继续）");
+        } else {
+            util::GlobalAudit().Write(
+                "batch_start", "", "", "", "",
+                onlyBank.empty() ? "全量巡检" : ("单银行: " + onlyBank),
+                {{"tasks",   std::to_string(queue.size())},
+                 {"rounds",  opts.rounds == 0 ? std::string("unlimited")
+                                              : std::to_string(opts.rounds)},
+                 {"interval", std::to_string(opts.intervalSec)}});
+        }
+    }
+
+    int round = 1;
+    while (opts.rounds == 0 || round <= opts.rounds) {
+        if (StopRequested()) {
+            spdlog::info("[BATCH] 收到退出请求，停止调度");
+            break;
+        }
+
+        spdlog::info("[BATCH] ========== 第 {} 轮开始 ==========", round);
+
+        // 审计：记录本轮开始，便于把后续 task 记录串在同一批次里
+        if (opts.auditEnabled) {
+            util::GlobalAudit().Write(
+                "round_start", "", "", "", "",
+                "round " + std::to_string(round),
+                {{"round", std::to_string(round)},
+                 {"tasks",  std::to_string(queue.size())}});
+        }
+
+        BatchResult st = RunBatchQueue(ctx, queue, opts);
+        spdlog::info("[BATCH] ========== 第 {} 轮结束: 成功 {} / 失败 {} / 跳过 {} ==========",
+                     round, st.okCount, st.failCount, st.skipCount);
+
+        // ---- 失败告警出口 ----
+        // 常驻巡检最怕静默失败，所以每轮结束有失败就推送出去。
+        if (opts.auditEnabled) {
+            util::GlobalAudit().Write(
+                "round_end", "", "", "", st.failCount == 0 ? "ok" : "fail",
+                "round " + std::to_string(round),
+                {{"round",   std::to_string(round)},
+                 {"ok",      std::to_string(st.okCount)},
+                 {"fail",    std::to_string(st.failCount)},
+                 {"skip",    std::to_string(st.skipCount)},
+                 {"recon_fail", std::to_string(st.reconcileFailCount)}});
+        }
+
+        if (st.failCount > 0) {
+            std::string summary =
+                "第 " + std::to_string(round) + " 轮: 成功 " +
+                std::to_string(st.okCount) + " / 失败 " +
+                std::to_string(st.failCount) + " / 跳过 " +
+                std::to_string(st.skipCount);
+            if (st.reconcileFailCount > 0)
+                summary += "（其中回单对账失败 " +
+                           std::to_string(st.reconcileFailCount) + " 项）";
+
+            util::AlertSink sink(opts.alert);
+            if (sink.Send("NewRpa 批量巡检有失败", st.failures, summary)) {
+                spdlog::info("[BATCH] 告警已发出: {}", summary);
+            } else if (opts.alert.enabled) {
+                spdlog::warn("[BATCH] 告警发送失败（不影响继续巡检）: {}", summary);
+            }
+        }
+
+        const bool moreRounds = (opts.rounds == 0 || round < opts.rounds);
+        if (!moreRounds) break;
+
+        if (StopRequested()) {
+            spdlog::info("[BATCH] 收到退出请求，停止调度");
+            break;
+        }
+
+        // 计算下次触发的等待时长
+        long long waitMs = NextWaitMs(opts);
+        if (waitMs < 0) {
+            spdlog::error("[BATCH] 定时配置全部非法（检查 batchDailyTimes 格式 HH:MM），"
+                          "调度终止");
+            return SilentFail("batch.bad_schedule");
+        }
+
+        if (opts.UseDailyTimes()) {
+            long long mins = waitMs / 60000;
+            spdlog::info("[BATCH] 等待 {} 分 {} 秒后开始第 {} 轮（每日定时模式，"
+                         "Ctrl+C 可中断）",
+                         mins, (waitMs / 1000) % 60, round + 1);
+        } else {
+            spdlog::info("[BATCH] 等待 {} 秒后开始第 {} 轮（Ctrl+C 可中断）",
+                         opts.intervalSec, round + 1);
+        }
+
+        const int waitCapMs = static_cast<int>(
+            std::min<long long>(waitMs, 24LL * 3600 * 1000));
+        if (!InterruptibleSleepMs(waitCapMs)) {
+            spdlog::info("[BATCH] 等待被中断，收到退出请求，停止调度");
+            break;
+        }
+        ++round;
+    }
+
+    spdlog::info("[BATCH] 调度结束（共执行 {} 轮）", round);
+    return arch::MakeOk();
 }
 
 } // namespace app

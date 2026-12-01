@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include "newrpa/util/Config.h"
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/net/HttpClient.h"
 #include "newrpa/io/ExcelWriter.h"
 #include "newrpa/util/StringUtils.h"
@@ -41,7 +42,7 @@ static GlobalConfig ParseConfigJson(const std::string& jsonText) {
     }
 
     cfg.chromePath      = j.value("chromePath",      "");
-    cfg.chromePort      = j.value("chromePort",      9222);
+    cfg.chromePort      = j.value("chromePort",      arch::tuning::kDefaultCdpPort);
     cfg.chromeProfileDir = j.value("chromeProfileDir", "");
     cfg.headless        = j.value("headless",        false);
     cfg.pluginDir       = j.value("pluginDir",       "./plugins");
@@ -49,6 +50,17 @@ static GlobalConfig ParseConfigJson(const std::string& jsonText) {
     cfg.heartbeatIntervalSec = j.value("heartbeatIntervalSec", 3600);
     cfg.logLevel        = j.value("logLevel",        "info");
     cfg.logFile         = j.value("logFile",         "");
+
+    // 批量巡检（batch 动作）：间隔秒数 / 轮数 / 回溯天数
+    cfg.batchIntervalSec  = j.value("batchIntervalSec",  300);
+    cfg.batchRounds       = j.value("batchRounds",       1);
+    cfg.batchIntervalDays = j.value("batchIntervalDays", 30);
+
+    // 审计与告警
+    cfg.auditEnabled = j.value("auditEnabled", true);
+    cfg.alertEnabled = j.value("alertEnabled", true);
+    cfg.alertDir     = j.value("alertDir",     "alerts");
+    cfg.alertWebhook = j.value("alertWebhook", "");
 
     // 加解密配置（顶层 crypto 段）：AES 密钥直接配置，RSA 密钥从文件读取
     if (j.contains("crypto") && j["crypto"].is_object()) {
@@ -98,6 +110,12 @@ static GlobalConfig ParseConfigJson(const std::string& jsonText) {
             if (e.is_string()) cfg.extensionPaths.push_back(e.get<std::string>());
         spdlog::info("[Config] extensionPaths: {} item(s)", cfg.extensionPaths.size());
     }
+    // 批量巡检的每日定时时刻（"HH:MM" 数组；空则用固定间隔模式）
+    if (j.contains("batchDailyTimes") && j["batchDailyTimes"].is_array()) {
+        for (auto& t : j["batchDailyTimes"])
+            if (t.is_string()) cfg.batchDailyTimes.push_back(t.get<std::string>());
+        spdlog::info("[Config] batchDailyTimes: {} 个时刻", cfg.batchDailyTimes.size());
+    }
     if (j.contains("chromePrefs")) {
         cfg.chromePrefsJson = j["chromePrefs"].dump();
         spdlog::info("[Config] chromePrefs: {} bytes", cfg.chromePrefsJson.size());
@@ -111,7 +129,12 @@ static GlobalConfig ParseConfigJson(const std::string& jsonText) {
     for (auto& b : banks) {
         plugin::BankConfig bc;
         bc.bankName     = b.value("bankName",     "");
+        // 实例标识：未填则回退 bankName，保证老配置行为不变
+        bc.instanceId   = b.value("instanceId",   "");
         bc.displayName  = b.value("displayName",  bc.bankName);
+        // 同类银行同名时，displayName 缺省不能也用 bankName，否则界面无法区分
+        if (bc.displayName == bc.bankName && !bc.instanceId.empty())
+            bc.displayName = bc.instanceId;
         bc.loginUrl     = b.value("loginUrl",     "");
         bc.operatorId   = b.value("operatorId",   "");
         bc.account      = b.value("account",      "");
@@ -129,6 +152,11 @@ static GlobalConfig ParseConfigJson(const std::string& jsonText) {
         bc.bankType     = b.value("bankType",     "");
         bc.chromeProfileDir = b.value("chromeProfileDir", "");
         bc.chromePort       = b.value("chromePort",   0);
+        // 按银行、按任务的查询区间（空 = 用全局默认）
+        bc.histranBegin = b.value("histranBegin", "");
+        bc.histranEnd   = b.value("histranEnd",   "");
+        bc.slipBegin    = b.value("slipBegin",    "");
+        bc.slipEnd      = b.value("slipEnd",      "");
         // "enc:v1:" 密文 → 运行时解密为明文（只进内存，不落日志）
         if (crypto::IsEncryptedPassword(bc.password))
             bc.password = crypto::DecryptPassword(bc.password, aesKeyRaw);
@@ -154,7 +182,7 @@ GlobalConfig LoadConfig(const std::string& path) {
 void SaveDefaultConfig(const std::string& path) {
     json j = {
         {"chromePath", ""},
-        {"chromePort", 9222},
+        {"chromePort", arch::tuning::kDefaultCdpPort},
         {"chromeProfileDir", ""},
         {"headless", false},
         {"pluginDir", "./plugins"},
@@ -162,6 +190,13 @@ void SaveDefaultConfig(const std::string& path) {
         {"heartbeatIntervalSec", 3600},
         {"logLevel", "info"},
         {"logFile", ""},
+        {"batchIntervalSec", 300},
+        {"batchRounds", 1},
+        {"batchIntervalDays", 30},
+        {"auditEnabled", true},
+        {"alertEnabled", true},
+        {"alertDir", "alerts"},
+        {"alertWebhook", ""},
         {"ocr", {
             {"user", ""},
             {"pass", ""},

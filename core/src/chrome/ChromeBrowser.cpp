@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include "newrpa/chrome/ChromeBrowser.h"
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/cdp/CDPSession.h"
 
 #include <httplib.h>
@@ -16,10 +17,14 @@
 #include <stdexcept>
 #include <algorithm>
 #include <vector>
+#include <fstream>
+#include <cstdio>
 
 #if defined(_WIN32)
 #  include <windows.h>
 #  include <shlobj.h>
+#  include <tlhelp32.h>   // CreateToolhelp32Snapshot：枚举进程
+#  include <cwctype>      // towlower
 #else
 #  include <unistd.h>
 #  include <signal.h>
@@ -50,7 +55,7 @@ static std::string DefaultProfileDir() {
 }
 
 ChromeLauncher::ChromeLauncher(const Options& opts) : opts_(opts) {
-    if (opts_.port <= 0) opts_.port = 9222;
+    if (opts_.port <= 0) opts_.port = arch::tuning::kDefaultCdpPort;
     if (opts_.executablePath.empty())
         opts_.executablePath = FindChromeExecutable();
     if (opts_.userDataDir.empty()) {
@@ -443,7 +448,7 @@ bool ChromeLauncher::Launch() {
                 exited = true;
                 break;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            std::this_thread::sleep_for(std::chrono::milliseconds(arch::tuning::kPollMs));
         }
 
         auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -473,7 +478,7 @@ bool ChromeLauncher::Launch() {
             CloseHandle(h);
         }
         CloseHandle(pi.hProcess);
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(arch::tuning::kPlusSettleMs));
         return false;
     };
 
@@ -503,12 +508,203 @@ bool ChromeLauncher::Launch() {
             launched_ = true;
             return true;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::this_thread::sleep_for(std::chrono::milliseconds(arch::tuning::kPollMs));
     }
     spdlog::error("[Chrome] CDP port not ready after 30s");
     Shutdown();
     return false;
 #endif
+}
+
+#if defined(_WIN32)
+// 读取指定进程的命令行（走 PEB，轻量、不依赖 WMI），判断是否含指定子串。
+// 读不到（权限不足/进程已退出）时返回 false —— 宁可漏杀，也不误杀用户浏览器。
+static bool ProcessCmdlineContains(DWORD pid, const std::wstring& needle) {
+    HANDLE ph = ::OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
+                              FALSE, pid);
+    if (!ph) return false;
+
+    bool found = false;
+    // NtQueryInformationProcess(ProcessBasicInformation) 取 PEB 地址
+    using NtQIP_t = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    static NtQIP_t NtQIP = reinterpret_cast<NtQIP_t>(
+        ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"),
+                         "NtQueryInformationProcess"));
+
+    struct PROCESS_BASIC_INFORMATION_WIN {
+        PVOID Reserved1;
+        PVOID PebBaseAddress;
+        PVOID Reserved2[2];
+        ULONG_PTR UniqueProcessId;
+        PVOID Reserved3;
+    } pbi{};
+
+    if (NtQIP && NtQIP(ph, 0 /*ProcessBasicInformation*/, &pbi, sizeof(pbi),
+                       nullptr) == 0 && pbi.PebBaseAddress) {
+#if defined(_WIN64)
+        // PEB->ProcessParameters 偏移 0x20；ProcessParameters.CommandLine
+        // (UNICODE_STRING) 偏移 0x70
+        const SIZE_T offProcParams = 0x20;
+        const SIZE_T offCmdLine    = 0x70;
+#else
+        const SIZE_T offProcParams = 0x10;
+        const SIZE_T offCmdLine    = 0x40;
+#endif
+        PVOID procParams = nullptr;
+        if (::ReadProcessMemory(ph,
+                static_cast<BYTE*>(pbi.PebBaseAddress) + offProcParams,
+                &procParams, sizeof(procParams), nullptr) && procParams) {
+            struct UNICODE_STRING_WIN { USHORT Length; USHORT MaxLength; PVOID Buffer; } us{};
+            if (::ReadProcessMemory(ph,
+                    static_cast<BYTE*>(procParams) + offCmdLine,
+                    &us, sizeof(us), nullptr) &&
+                us.Buffer && us.Length > 0 && us.Length < 32768) {
+                std::wstring cmdline(us.Length / sizeof(wchar_t), L'\0');
+                if (::ReadProcessMemory(ph, us.Buffer, &cmdline[0],
+                                        us.Length, nullptr)) {
+                    for (auto& c : cmdline)
+                        c = static_cast<wchar_t>(::towlower(c));
+                    found = cmdline.find(needle) != std::wstring::npos;
+                }
+            }
+        }
+    }
+    ::CloseHandle(ph);
+    return found;
+}
+#endif
+
+// ----------------------------------------------------------------------------
+// 终止占用某个 CDP 端口的浏览器进程
+//
+// 关键约束：只杀命令行里带 --remote-debugging-port=<port> 的进程。
+// 这样用户自己开着的普通 Chrome（没有该开关）不会被误杀，
+// 但上次残留的 RPA 实例（带该开关）会被清掉，从而释放 profile 锁与端口。
+// ----------------------------------------------------------------------------
+// 找出监听指定 TCP 端口的进程 PID（仅 Windows）。
+// 实现：把 netstat 输出重定向到临时文件再读，避免管道句柄继承的各种陷阱。
+static std::vector<unsigned long> FindListeningPids(int port) {
+    std::vector<unsigned long> result;
+#if defined(_WIN32)
+    char tmpDir[MAX_PATH] = {0};
+    if (!::GetTempPathA(MAX_PATH, tmpDir)) return result;
+    char tmpFile[MAX_PATH] = {0};
+    std::snprintf(tmpFile, sizeof(tmpFile), "%snewrpa_netstat_%lu.txt",
+                  tmpDir, static_cast<unsigned long>(::GetCurrentProcessId()));
+
+    // netstat -ano -p TCP > <tmpfile>
+    std::string cmd = "cmd /c netstat -ano -p TCP > \"" +
+                      std::string(tmpFile) + "\" 2>nul";
+    if (std::system(cmd.c_str()) != 0) {
+        std::remove(tmpFile);
+        return result;
+    }
+
+    std::ifstream f(tmpFile);
+    std::string line;
+    const std::string want = std::to_string(port);
+    while (std::getline(f, line)) {
+        if (line.find("LISTENING") == std::string::npos) continue;
+        std::istringstream ls(line);
+        std::string proto, local, remote, state, pidStr;
+        ls >> proto >> local >> remote >> state >> pidStr;
+        if (state != "LISTENING" || pidStr.empty()) continue;
+        const auto colon = local.rfind(':');
+        if (colon == std::string::npos) continue;
+        if (local.substr(colon + 1) != want) continue;
+        try {
+            const unsigned long p = std::stoul(pidStr);
+            if (p != 0) result.push_back(p);
+        } catch (...) {}
+    }
+    f.close();
+    std::remove(tmpFile);
+#endif
+    return result;
+}
+
+// 判断给定 PID 是否为浏览器进程（防止误杀同端口的其他程序）
+static bool IsBrowserProcess(unsigned long pid) {
+#if defined(_WIN32)
+    HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    bool found = false;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (::Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID != pid) continue;
+            std::wstring nm = pe.szExeFile;
+            for (auto& c : nm) c = static_cast<wchar_t>(::towlower(c));
+            found = (nm == L"chrome.exe" || nm == L"msedge.exe" ||
+                     nm == L"chromium.exe");
+            break;
+        } while (::Process32NextW(snap, &pe));
+    }
+    ::CloseHandle(snap);
+    return found;
+#else
+    (void)pid;
+    return false;
+#endif
+}
+
+int ChromeLauncher::KillChromeOnPort(int port) {
+#if !defined(_WIN32)
+    (void)port;
+    return 0;
+#else
+    if (port <= 0) return 0;
+
+    // 关键经验（实测踩坑）：
+    //  1. Chrome 有进程保活，逐个 TerminateProcess 时主进程会重新拉起子进程，
+    //     必须 taskkill /F /T 整树终止；
+    //  2. 实际监听端口的往往不是带 --remote-debugging-port 的那个进程，
+    //     所以不能靠命令行匹配，要按「谁在 LISTENING 该端口」来定位。
+    int killed = 0;
+    for (int round = 0; round < 5; ++round) {
+        const auto pids = FindListeningPids(port);
+        if (pids.empty()) break;
+
+        int thisRound = 0;
+        for (unsigned long pid : pids) {
+            if (!IsBrowserProcess(pid)) {
+                spdlog::warn("[Chrome] 端口 {} 被非浏览器进程占用 (pid={})，跳过",
+                             port, pid);
+                continue;
+            }
+            std::string tk = "cmd /c taskkill /F /T /PID " +
+                             std::to_string(pid) + " >/dev/null 2>nul";
+            std::system(tk.c_str());
+            ++thisRound;
+        }
+        killed += thisRound;
+
+        for (int w = 0; w < 12; ++w) {
+            if (!CdpPortReady(port)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        }
+        if (!CdpPortReady(port)) break;
+        if (thisRound == 0) break;
+    }
+    return killed;
+#endif
+}
+
+
+bool ChromeLauncher::LaunchFresh() {
+    // 登录前先清掉占用本端口的旧浏览器，保证会话、profile、Cookie 都是干净的。
+    const int killed = KillChromeOnPort(opts_.port);
+    if (killed > 0) {
+        spdlog::info("[Chrome] 启动前已终止 {} 个占用端口 {} 的旧进程",
+                     killed, opts_.port);
+        // 给系统一点时间释放端口与 profile 锁
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(arch::tuning::kRedirectPollMs));
+    } else {
+        spdlog::info("[Chrome] 端口 {} 无旧进程占用，直接启动", opts_.port);
+    }
+    return Launch();
 }
 
 void ChromeLauncher::Shutdown() {

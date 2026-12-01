@@ -18,6 +18,10 @@ add_library(NewRpaCore SHARED
     src/util/ConfigDb.cpp            # 加密配置存储（sqlite3 + AES）
     src/util/StringUtils.cpp
     src/util/LogSetup.cpp            # 控制台 + 滚动日志文件
+    src/util/SingleInstance.cpp      # 进程级单例保护（命名互斥量）
+    src/util/AuditLog.cpp            # 结构化审计日志（JSON Lines）
+    src/util/AlertSink.cpp           # 失败告警出口（本地文件 + Webhook）
+    src/util/SlipReconcile.cpp       # 回单数量对账
     src/ocr/ChaojiyingOcr.cpp        # 超级鹰打码（公共 OCR）
     src/des/xskydes.cpp              # DES 加解密（公共 crypto）
     src/des/DesBase64.cpp            # Base64 编解码（公共 crypto）

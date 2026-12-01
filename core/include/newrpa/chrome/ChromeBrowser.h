@@ -1,5 +1,6 @@
 #pragma once
 
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/NewRpaExport.h"
 // ============================================================================
 // ChromeBrowser — 管理一个运行中的 Chrome 实例 + 标签页
@@ -33,7 +34,7 @@ class NEWRPA_API ChromeLauncher {
 public:
     struct Options {
         std::string executablePath;
-        int         port         = 9222;
+        int         port         = arch::tuning::kDefaultCdpPort;
         std::string userDataDir;       // 空 = 临时目录，关闭时删除
         bool        headless     = false;
         bool        disableGpu   = true;
@@ -58,6 +59,16 @@ public:
     ChromeLauncher(const ChromeLauncher&) = delete;
     ChromeLauncher& operator=(const ChromeLauncher&) = delete;
 
+    // 杀掉「占用指定 CDP 端口」的浏览器进程，为新会话腾出干净的 profile 与端口。
+    // 只杀 cmdline 里带 --remote-debugging-port=<port> 的进程，
+    // 因此不会误伤用户自己开的普通 Chrome 窗口。
+    // 返回被杀掉的进程数（0 = 本来就没有占用）。
+    static int KillChromeOnPort(int port);
+
+    // 启动前先清理端口占用，再启动。等同于 KillChromeOnPort(port) + Launch()。
+    // 用于「登录前先杀掉浏览器再重新打开」的场景。
+    bool LaunchFresh();
+
     bool Launch();        // 阻塞等 --remote-debugging-port 就绪
     void Shutdown();      // 杀进程
 
@@ -75,7 +86,7 @@ private:
 // 连接到一个已运行的 Chrome（或由 ChromeLauncher 启动的）
 class NEWRPA_API ChromeBrowser {
 public:
-    explicit ChromeBrowser(int port = 9222);
+    explicit ChromeBrowser(int port = arch::tuning::kDefaultCdpPort);
     ~ChromeBrowser();
 
     // 通过 HTTP GET http://127.0.0.1:<port>/json/list 获取所有 targets

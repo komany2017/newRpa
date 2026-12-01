@@ -40,7 +40,8 @@
                                   SelectionChanged="BankGrid_SelectionChanged">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="40" IsReadOnly="True"/>
-                                <DataGridTextColumn Header="bankName" Binding="{Binding BankName}" Width="110"/>
+                                <DataGridTextColumn Header="bankName" Binding="{Binding BankName}" Width="90"/>
+                                <DataGridTextColumn Header="实例ID（区分同名银行）" Binding="{Binding InstanceId}" Width="170"/>
                                 <DataGridTextColumn Header="显示名" Binding="{Binding DisplayName}" Width="110"/>
                                 <DataGridTextColumn Header="账号" Binding="{Binding Account}" Width="90"/>
                             </DataGrid.Columns>
@@ -63,6 +64,8 @@
                                     <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
 
                                 <TextBlock Text="bankName（代码）:" Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Margin="0,4"/>
@@ -98,8 +101,30 @@
                                 <TextBlock Text="备注:" Grid.Row="10" Grid.Column="0" VerticalAlignment="Center" Margin="0,4"/>
                                 <TextBox x:Name="BdNote" Grid.Row="10" Grid.Column="1" Height="26" Margin="8,2,0,2"/>
 
-                                <TextBlock Text="扩展JSON（兜底字段）:" Grid.Row="11" Grid.Column="0" VerticalAlignment="Center" Margin="0,4"/>
-                                <TextBox x:Name="BdExtraJson" Grid.Row="11" Grid.Column="1" Height="60" TextWrapping="Wrap"
+                                <TextBlock Text="实例ID:" Grid.Row="12" Grid.Column="0" VerticalAlignment="Center" Margin="0,4"/>
+                                <StackPanel Grid.Row="12" Grid.Column="1" Orientation="Horizontal" Margin="8,2,0,2">
+                                    <TextBox x:Name="BdInstanceId" Width="180" Height="26"
+                                             ToolTip="同名银行（如两家北京银行）靠它区分。留空则等同于 bankName。建议用英文数字，如 BOB_A"/>
+                                    <TextBlock Text="留空 = 用 bankName" Foreground="Gray" FontSize="11"
+                                               VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                </StackPanel>
+
+                                <TextBlock Text="历史交易起始日:" Grid.Row="13" Grid.Column="0" VerticalAlignment="Center" Margin="0,4"/>
+                                <StackPanel Grid.Row="13" Grid.Column="1" Orientation="Horizontal" Margin="8,2,0,2">
+                                    <TextBox x:Name="BdHistranBegin" Width="130" Height="26" ToolTip="YYYY-MM-DD，留空则默认回溯 batchIntervalDays 天"/>
+                                    <TextBlock Text="   结束日:" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="BdHistranEnd" Width="130" Height="26" Margin="6,0,0,0" ToolTip="留空则默认到昨天"/>
+                                </StackPanel>
+
+                                <TextBlock Text="电子回单起始日:" Grid.Row="14" Grid.Column="0" VerticalAlignment="Center" Margin="0,4"/>
+                                <StackPanel Grid.Row="14" Grid.Column="1" Orientation="Horizontal" Margin="8,2,0,2">
+                                    <TextBox x:Name="BdSlipBegin" Width="130" Height="26" ToolTip="YYYY-MM-DD，留空则默认回溯 batchIntervalDays 天"/>
+                                    <TextBlock Text="   结束日:" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="BdSlipEnd" Width="130" Height="26" Margin="6,0,0,0" ToolTip="留空则默认到当天"/>
+                                </StackPanel>
+
+                                <TextBlock Text="扩展JSON（兜底字段）:" Grid.Row="15" Grid.Column="0" VerticalAlignment="Center" Margin="0,4"/>
+                                <TextBox x:Name="BdExtraJson" Grid.Row="15" Grid.Column="1" Height="60" TextWrapping="Wrap"
                                          AcceptsReturn="True" VerticalScrollBarVisibility="Auto" Margin="8,2,0,2"/>
                             </Grid>
                             <StackPanel Orientation="Horizontal" Margin="0,10,0,4">
@@ -204,6 +229,65 @@
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>
+            </TabItem>
+
+            <!-- 运行状态：登录锁 + 增量游标 -->
+            <TabItem Header="运行状态">
+                <Grid Margin="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- 登录锁 -->
+                    <TextBlock Grid.Row="0" FontWeight="SemiBold" Margin="0,2,0,4"
+                               Text="登录锁（凭证错误累计 2 次会自动锁定，锁定后拒绝登录）"/>
+                    <DockPanel Grid.Row="1">
+                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4">
+                            <Button Content="解锁选中" Width="90" Click="GuardUnlock_Click" Margin="0,0,6,0"/>
+                            <Button Content="全部解锁" Width="90" Click="GuardUnlockAll_Click" Margin="0,0,6,0"/>
+                            <Button Content="人为锁定" Width="90" Click="GuardLock_Click" Margin="0,0,6,0"/>
+                            <Button Content="删除记录" Width="90" Click="GuardDelete_Click" Margin="0,0,6,0"/>
+                            <TextBlock Text="（解锁后 fail_count 与 locked 一起清零，该银行即可重新登录）"
+                                       Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <DataGrid x:Name="GuardGrid" AutoGenerateColumns="False" CanUserAddRows="False"
+                                  SelectionMode="Single" HeadersVisibility="Column" FontSize="12"
+                                  IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="银行" Binding="{Binding Bank}" Width="90"/>
+                                <DataGridTextColumn Header="状态" Binding="{Binding StatusText}" Width="130"/>
+                                <DataGridTextColumn Header="失败次数" Binding="{Binding FailCount}" Width="80"/>
+                                <DataGridTextColumn Header="锁定" Binding="{Binding Locked}" Width="50"/>
+                                <DataGridTextColumn Header="最后错误" Binding="{Binding LastError}" Width="380"/>
+                                <DataGridTextColumn Header="更新时间" Binding="{Binding UpdatedAt}" Width="150"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </DockPanel>
+
+                    <!-- 增量游标 -->
+                    <TextBlock Grid.Row="2" FontWeight="SemiBold" Margin="0,10,0,4"
+                               Text="增量查询游标（每类任务上次查到的结束日期，下次从 +1 天接续）"/>
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,0,0,4">
+                        <Button Content="重置选中（下次按首次处理）" Width="190" Click="CursorReset_Click" Margin="0,0,6,0"/>
+                        <TextBlock Text="（重置后该银行该类任务会重新回溯 batchIntervalDays 天）"
+                                   Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <DataGrid Grid.Row="4" x:Name="CursorGrid" AutoGenerateColumns="False" CanUserAddRows="False"
+                              SelectionMode="Single" HeadersVisibility="Column" FontSize="12"
+                              IsReadOnly="True">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="银行" Binding="{Binding Bank}" Width="90"/>
+                            <DataGridTextColumn Header="任务" Binding="{Binding ActionText}" Width="100"/>
+                            <DataGridTextColumn Header="action" Binding="{Binding Action}" Width="90"/>
+                            <DataGridTextColumn Header="上次结束日期" Binding="{Binding LastEnd}" Width="130"/>
+                            <DataGridTextColumn Header="更新时间" Binding="{Binding UpdatedAt}" Width="150"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
             </TabItem>
         </TabControl>
 

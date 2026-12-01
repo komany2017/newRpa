@@ -3,6 +3,8 @@
 add_executable(newrpa
     main.cpp
     commands/BankCommands.cpp
+    commands/BatchRunner.cpp
+    RunSession.cpp
 )
 
 target_link_libraries(newrpa PRIVATE NewRpaCore winhttp)

@@ -8,6 +8,7 @@
 
 #include "KLBPlugin.h"
 #include "newrpa/util/StringUtils.h"
+#include "newrpa/arch/Tuning.h"
 
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
@@ -23,6 +24,7 @@
 
 using namespace newrpa;
 namespace fs = std::filesystem;
+namespace tuning = newrpa::arch::tuning;   // 时序/超时/重试集中常量
 
 namespace newrpa {
 namespace klb {
@@ -203,14 +205,14 @@ std::string KLBPlugin::LoginImpl() {
     if (loggedIn_.IsLoggedIn()) return "already logged in";
 
     // 已经连续失败 2 次（密码错误等）→ 不再重试，防止反复输错锁号
-    if (loginFailCount_ >= 2) {
+    if (loginFailCount_ >= tuning::kKlbMaxAttempts) {
         spdlog::error("[KLB] login already failed {} times, stop retrying "
                       "(check password / account status)", loginFailCount_);
         return "error: 登录已连续失败2次，停止重试（请检查密码或账户状态）";
     }
 
     std::string url = cfg_.loginUrl.empty()
-        ? "https://cbank-simp.klb.cn/eweb/prelogin.do?LoginType=Q&_locale=zh_CN&BankId=9999"
+        ? tuning::kKlbLoginUrl
         : cfg_.loginUrl;
 
     std::string curUrl = EvalStr("location.href");
@@ -227,7 +229,7 @@ std::string KLBPlugin::LoginImpl() {
     // 登录表单没出现（可能停在 logout.do / 业务页残留）→ 导航到登录页
     if (!WaitLoginForm(3000)) {
         spdlog::info("[KLB] Not on login page, navigating to {}", url);
-        page_->Navigate(url, 30000);
+        page_->Navigate(url, tuning::kLoginNavigateMs);
         if (!WaitLoginForm()) {
             spdlog::error("[KLB] Login form not found. URL={}", EvalStr("location.href"));
             return "error: login form not found";
@@ -243,7 +245,7 @@ std::string KLBPlugin::LoginImpl() {
     std::string uid = cfg_.operatorId;
     EvalStr("document.getElementById('CifNo').value='" + cif + "';"
             "document.getElementById('UserId').value='" + uid + "';");
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kShortWaitMs));
 
     // --- 2 & 3. 聚焦密码控件 + 输密码（公共 HidInput 统一封装）---
     // iProtect 控件 _safepass 的 tabindex=-1，Tab 焦点导航到不了，
@@ -263,17 +265,17 @@ std::string KLBPlugin::LoginImpl() {
     bool focused = false;
     // 两轮策略：第一轮 5 次点击都落空（Chrome 刚重启的竞态、控件遮罩未退等
     // 原因）→ 重新 Navigate 登录页再来一轮，自愈
-    for (int round = 0; round < 2 && !focused; ++round) {
+    for (int round = 0; round < tuning::kKlbFocusRounds && !focused; ++round) {
         if (round > 0) {
             spdlog::warn("[KLB] focus failed round 1, reloading login page");
-            page_->Navigate(url, 30000);
+            page_->Navigate(url, tuning::kLoginNavigateMs);
             if (!WaitLoginForm()) {
                 spdlog::error("[KLB] login form not found after reload");
                 break;
             }
             EvalStr("document.getElementById('CifNo').value='" + cif + "';"
                     "document.getElementById('UserId').value='" + uid + "';");
-            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSelectSettleMs));
         }
         focused = hw_.FocusElementHw("#_safepass", 5);
     }
@@ -319,7 +321,7 @@ std::string KLBPlugin::LoginImpl() {
             if (!lastDialogMsg_.empty()) { dialogHit = true; break; }
         }
         if (LoginOk()) { ok = true; break; }
-        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRenderWaitMs));
     }
 
     // 提交没触发（偶发）且没有弹窗 → 再点一次 Button
@@ -335,14 +337,14 @@ std::string KLBPlugin::LoginImpl() {
                 if (!lastDialogMsg_.empty()) { dialogHit = true; break; }
             }
             if (LoginOk()) { ok = true; break; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRenderWaitMs));
         }
     }
 
     if (!ok) {
         // 失败：先关掉可能弹着的 alert（不关后续 evaluate 全被挂起），再计数
         DismissJsDialog();
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPlusSettleMs));
         std::string dlg;
         {
             std::lock_guard<std::mutex> lk(dialogMtx_);
@@ -351,7 +353,7 @@ std::string KLBPlugin::LoginImpl() {
         ++loginFailCount_;
         spdlog::error("[KLB] LOGIN FAILED attempt #{}/2 dialog='{}' url={}",
                       loginFailCount_, dlg, EvalStr("location.href", 3000));
-        if (loginFailCount_ >= 2) {
+        if (loginFailCount_ >= tuning::kKlbMaxAttempts) {
             return "error: 登录连续失败2次，停止重试" +
                    std::string(dlg.empty() ? "" : ("（提示: " + dlg + "）")) +
                    "，请检查密码或账户状态";
@@ -380,7 +382,7 @@ std::vector<std::map<std::string, std::string>> KLBPlugin::GetCurBalImpl() {
     }
 
     if (!GotoMenu("注册账户余额", "ActQryPre.do")) return rows;
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRefreshSettleMs));
 
     // AcNoInfo radio value = Java bean toString
     std::string arrJson = EvalStr(
@@ -445,7 +447,7 @@ std::string KLBPlugin::QueryTransJson(const std::string& begin,
         spdlog::error("[KLB] AcNoAlias select not ready");
         return "";
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPlusSettleMs));
 
     // 选账户（优先配置账号前缀匹配，否则 CNY 账户）+ 日期 + 查询
     std::string acno = cfg_.account;
@@ -478,7 +480,7 @@ std::string KLBPlugin::QueryTransJson(const std::string& begin,
         spdlog::error("[KLB] trans result table timeout");
        // return "";
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRefreshSettleMs));
 
     // 逐页采集（页码判断，尾页"下一页"是假链接）
     nlohmann::json allRecords = nlohmann::json::array();
@@ -538,7 +540,7 @@ std::string KLBPlugin::QueryTransJson(const std::string& begin,
                       "if((as[i].innerText||'').trim()==='下一页'){as[i].click();return true;}}"
                       "return false;})()"))
             break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSlipGenerateMs));
     }
 
     nlohmann::json out;
@@ -647,7 +649,7 @@ std::string KLBPlugin::QueryReceiptList(const std::string& begin,
         spdlog::error("[KLB] receipt query form not ready");
         return "";
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPlusSettleMs));
 
     std::string acno = cfg_.account;
     std::string js = "(function(){var d=" + IframeDoc() + ";"
@@ -676,7 +678,7 @@ std::string KLBPlugin::QueryReceiptList(const std::string& begin,
         spdlog::error("[KLB] receipt result timeout");
         return "";
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRefreshSettleMs));
 
     // 行结构: c0序号 c1交易日期 c2流水号 c3渠道 c4付款账号 c5金额 c6收款账号 c7户名 ... 末列 checkBill
     std::string rowsJson = EvalStr(

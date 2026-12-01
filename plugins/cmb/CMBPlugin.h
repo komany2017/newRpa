@@ -13,6 +13,7 @@
 // ============================================================================
 
 #include "newrpa/plugin/IBankPlugin.h"
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/cdp/CDPSession.h"
 #include "newrpa/cdp/CDPDomains.h"
 #include "newrpa/chrome/ChromeBrowser.h"
@@ -60,9 +61,9 @@ private:
     std::string LoginImpl();
 
     // 通用 helper
-    std::string EvalStr(const std::string& js, int timeoutMs = 10000);
-    bool        EvalBool(const std::string& js, int timeoutMs = 5000);
-    bool        WaitForElement(const std::string& selector, int timeoutMs = 5000);
+    std::string EvalStr(const std::string& js, int timeoutMs = arch::tuning::kEvalTimeoutMs);
+    bool        EvalBool(const std::string& js, int timeoutMs = arch::tuning::kMenuWaitMs);
+    bool        WaitForElement(const std::string& selector, int timeoutMs = arch::tuning::kMenuWaitMs);
 
     // 附加码：从 SVG data URL 中解析 <text> 明文
     std::string ReadExtraCode();

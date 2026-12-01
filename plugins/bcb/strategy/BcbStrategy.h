@@ -10,6 +10,7 @@
 // ============================================================================
 
 #include "newrpa/arch/Result.h"
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/arch/Strategy.h"
 
 #include <memory>
@@ -33,8 +34,10 @@ public:
     virtual ~IBcbAutomationHost() = default;
 
     virtual std::string HostEvalStr(const std::string& js) = 0;
-    virtual std::string HostEvalStrQ(const std::string& js, int timeoutMs = 10000) = 0;
-    virtual std::string HostEvalStrAsync(const std::string& js, int timeoutMs = 10000) = 0;
+    virtual std::string HostEvalStrQ(const std::string& js,
+                                     int timeoutMs = arch::tuning::kEvalTimeoutMs) = 0;
+    virtual std::string HostEvalStrAsync(const std::string& js,
+                                         int timeoutMs = arch::tuning::kEvalTimeoutMs) = 0;
     virtual double      HostEvalNum(const std::string& js) = 0;
     virtual bool        HostEvalBool(const std::string& js) = 0;
 

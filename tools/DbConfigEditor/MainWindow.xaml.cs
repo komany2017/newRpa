@@ -26,6 +26,9 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<HttpTaskRow> _httpTasks = new();
     private readonly ObservableCollection<StringListItem> _listItems = new();
     private readonly ObservableCollection<SettingItem> _settings = new();
+    // 运行状态页：登录锁与增量游标
+    private readonly ObservableCollection<LoginGuardRow> _guards = new();
+    private readonly ObservableCollection<QueryStateRow> _cursors = new();
 
     public MainWindow(string dbPath, string password)
     {
@@ -67,6 +70,15 @@ public partial class MainWindow : Window
         _httpTasks.Clear();
         foreach (var t in _repo.GetHttpTasks()) _httpTasks.Add(t);
         HttpGrid.ItemsSource = _httpTasks;
+
+        // 运行状态：登录锁 + 增量游标（只读展示，操作走按钮）
+        _guards.Clear();
+        foreach (var g in _repo.GetLoginGuards()) _guards.Add(g);
+        GuardGrid.ItemsSource = _guards;
+
+        _cursors.Clear();
+        foreach (var q in _repo.GetQueryStates()) _cursors.Add(q);
+        CursorGrid.ItemsSource = _cursors;
 
         var c = _repo.GetCrypto();
         if (c != null)
@@ -251,6 +263,68 @@ public partial class MainWindow : Window
         ShowBankDetail(SelectedBank);
     }
 
+    // ---- extra_json 小工具：日期字段存取 ----
+    private static bool IsYmd(string s)
+    {
+        if (s.Length != 10 || s[4] != '-' || s[7] != '-') return false;
+        return DateTime.TryParse(s, out _);
+    }
+
+    private static string ExtraField(string extraJson, string key)
+    {
+        if (string.IsNullOrWhiteSpace(extraJson)) return "";
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(extraJson);
+            if (doc.RootElement.TryGetProperty(key, out var v) &&
+                v.ValueKind == System.Text.Json.JsonValueKind.String)
+                return v.GetString() ?? "";
+        }
+        catch { /* 非法 JSON 交给原本的文本框处理 */ }
+        return "";
+    }
+
+    // 把日期字段并进 extra_json；值为空则移除该键，保持库内干净
+    private static string MergeDateFields(string extraJson, params (string Key, string Value)[] kv)
+    {
+        var dict = new Dictionary<string, object?>();
+        if (!string.IsNullOrWhiteSpace(extraJson))
+        {
+            try
+            {
+                var parsed = System.Text.Json.JsonSerializer
+                    .Deserialize<Dictionary<string, object?>>(extraJson);
+                if (parsed != null) dict = parsed;
+            }
+            catch { /* 原 JSON 非法：丢弃它，避免写出坏数据 */ }
+        }
+
+        foreach (var (key, value) in kv)
+        {
+            if (string.IsNullOrEmpty(value)) dict.Remove(key);
+            else dict[key] = value;
+        }
+
+        return dict.Count == 0 ? ""
+             : System.Text.Json.JsonSerializer.Serialize(dict);
+    }
+
+    // 从 extra_json 中移除日期键，用于展示（写回时由 MergeDateFields 重新合并）
+    private static string StripDateFields(string extraJson)
+    {
+        if (string.IsNullOrWhiteSpace(extraJson)) return "";
+        try
+        {
+            var dict = System.Text.Json.JsonSerializer
+                .Deserialize<Dictionary<string, object?>>(extraJson);
+            if (dict == null) return extraJson;
+            foreach (var k in new[] { "instanceId", "histranBegin", "histranEnd", "slipBegin", "slipEnd" })
+                dict.Remove(k);
+            return dict.Count == 0 ? "" : System.Text.Json.JsonSerializer.Serialize(dict);
+        }
+        catch { return extraJson; }   // 非法 JSON 原样展示，交给用户修
+    }
+
     private void ShowBankDetail(BankRow b)
     {
         BdBankName.Text = b.BankName;
@@ -264,7 +338,16 @@ public partial class MainWindow : Window
         BdChromeProfileDir.Text = b.ChromeProfileDir;
         BdCompany.Text = b.Company;
         BdNote.Text = b.Note;
-        BdExtraJson.Text = b.ExtraJson;
+
+        // 四个日期字段其实存在 extra_json 里，但有专用输入框。
+        // 这里把它们从扩展JSON文本中剥离，避免同一份数据在两处重复出现，
+        // 用户也不会误以为要手改 JSON。
+        BdInstanceId.Text   = ExtraField(b.ExtraJson, "instanceId");
+        BdHistranBegin.Text = ExtraField(b.ExtraJson, "histranBegin");
+        BdHistranEnd.Text   = ExtraField(b.ExtraJson, "histranEnd");
+        BdSlipBegin.Text    = ExtraField(b.ExtraJson, "slipBegin");
+        BdSlipEnd.Text      = ExtraField(b.ExtraJson, "slipEnd");
+        BdExtraJson.Text    = StripDateFields(b.ExtraJson);
     }
 
     private void BankApply_Click(object sender, RoutedEventArgs e)
@@ -292,7 +375,43 @@ public partial class MainWindow : Window
         b.ChromeProfileDir = BdChromeProfileDir.Text.Trim();
         b.Company = BdCompany.Text.Trim();
         b.Note = BdNote.Text.Trim();
-        b.ExtraJson = BdExtraJson.Text.Trim();
+
+        // 日期格式预校验：写进库之前先拦住明显错误
+        foreach (var (name, val) in new[]{
+            ("历史交易起始日", BdHistranBegin.Text.Trim()),
+            ("历史交易结束日", BdHistranEnd.Text.Trim()),
+            ("电子回单起始日", BdSlipBegin.Text.Trim()),
+            ("电子回单结束日", BdSlipEnd.Text.Trim())})
+        {
+            if (val.Length > 0 && !IsYmd(val))
+            {
+                MessageBox.Show($"{name} 格式错误：「{val}」\n请填 YYYY-MM-DD，或留空使用默认。",
+                                "格式错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+        }
+
+        // 实例标识：同名银行靠它区分。为空则从 extra_json 移除，回退为 bankName。
+        b.InstanceId = BdInstanceId.Text.Trim();
+
+        // 校验：与其它银行重复时提醒（不阻止，但要让用户知道会冲突）
+        var dup = _banks.FirstOrDefault(x => x != b &&
+                    !string.IsNullOrWhiteSpace(x.InstanceId) &&
+                    x.InstanceId == b.InstanceId);
+        if (dup != null)
+        {
+            MessageBox.Show($"实例ID「{b.InstanceId}」已被另一条银行配置占用（{dup.BankName}）。\n" +
+                            "同名银行必须用不同的实例ID，否则登录锁、增量游标、Cookie 会互相覆盖。",
+                            "实例ID 重复", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        b.ExtraJson = MergeDateFields(b.ExtraJson,
+            ("instanceId",   b.InstanceId),
+            ("histranBegin", BdHistranBegin.Text.Trim()),
+            ("histranEnd",   BdHistranEnd.Text.Trim()),
+            ("slipBegin",    BdSlipBegin.Text.Trim()),
+            ("slipEnd",      BdSlipEnd.Text.Trim()));
         EnsureEncryptedBank(b); // 明文密码加密回 enc:v1:
         try
         {
@@ -445,4 +564,94 @@ public partial class MainWindow : Window
         _repo?.DeleteSetting(it.Key);
         _settings.Remove(it);
     }
+
+    // ========================================================================
+    // 运行状态：登录锁
+    // ========================================================================
+    private void GuardUnlock_Click(object sender, RoutedEventArgs e)
+    {
+        if (GuardGrid.SelectedItem is not LoginGuardRow g) return;
+        if (g.Locked == 0 && g.FailCount == 0)
+        {
+            MessageBox.Show($"{g.Bank} 本来就没有锁定，无需解锁。", "提示",
+                            MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        _repo?.UnlockBank(g.Bank);
+        ReloadGuards();
+        SetStatus($"{g.Bank} 已解锁（失败次数清零）");
+    }
+
+    private void GuardUnlockAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (_guards.Count == 0) return;
+        if (MessageBox.Show("确定把所有已锁定的银行全部解锁？", "确认",
+                            MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        int n = 0;
+        foreach (var g in _guards.Where(x => x.Locked != 0 || x.FailCount != 0).ToList())
+        {
+            _repo?.UnlockBank(g.Bank);
+            n++;
+        }
+        ReloadGuards();
+        SetStatus($"已解锁 {n} 个银行");
+    }
+
+    // 人为锁定：用于测试锁定逻辑，避免真去输错两次密码
+    // 操作方式：先在「银行」页选中一家银行，再回到本页点此按钮
+    private void GuardLock_Click(object sender, RoutedEventArgs e)
+    {
+        string? bank = (BankGrid.SelectedItem as BankRow)?.BankName;
+        if (string.IsNullOrWhiteSpace(bank))
+        {
+            MessageBox.Show("请先在「银行」标签页里选中一家银行，再回来点「人为锁定」。",
+                            "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        if (MessageBox.Show($"确定将 {bank} 人为锁定？（用于测试锁定逻辑，之后需解锁才能登录）",
+                            "确认", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+
+        _repo?.LockBank(bank, 2);
+        ReloadGuards();
+        SetStatus($"{bank} 已被人为锁定（测试用）");
+    }
+
+    private void GuardDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (GuardGrid.SelectedItem is not LoginGuardRow g) return;
+        if (MessageBox.Show($"删除 {g.Bank} 的登录锁记录？（效果等同于解锁，但会清掉历史痕迹）",
+                            "确认", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        _repo?.DeleteLoginGuard(g.Bank);
+        ReloadGuards();
+        SetStatus($"{g.Bank} 的锁记录已删除");
+    }
+
+    private void ReloadGuards()
+    {
+        _guards.Clear();
+        foreach (var g in _repo?.GetLoginGuards() ?? new List<LoginGuardRow>()) _guards.Add(g);
+        GuardGrid.ItemsSource = _guards;
+    }
+
+    // ========================================================================
+    // 运行状态：增量游标
+    // ========================================================================
+    private void CursorReset_Click(object sender, RoutedEventArgs e)
+    {
+        if (CursorGrid.SelectedItem is not QueryStateRow q) return;
+        if (MessageBox.Show($"重置 {q.Bank} 的「{q.ActionText}」游标？\n\n" +
+                            "下次批量巡检会把该类任务当作首次查询，重新回溯 batchIntervalDays 天。",
+                            "确认", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        _repo?.DeleteQueryState(q.Bank, q.Action);
+        _cursors.Clear();
+        foreach (var x in _repo?.GetQueryStates() ?? new List<QueryStateRow>()) _cursors.Add(x);
+        CursorGrid.ItemsSource = _cursors;
+        SetStatus($"{q.Bank} 的「{q.ActionText}」游标已重置");
+    }
+
+    private void SetStatus(string text) => StatusText.Text = text;
 }

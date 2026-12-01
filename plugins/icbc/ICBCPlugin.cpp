@@ -11,11 +11,13 @@
 #include "ICBCPlugin.h"
 #include "newrpa/util/StringUtils.h"
 #include "newrpa/io/ExcelWriter.h"
+#include "newrpa/arch/Tuning.h"
 #include <spdlog/spdlog.h>
 #include <chrono>
 #include <thread>
 
 using namespace newrpa;
+namespace tuning = newrpa::arch::tuning;   // 时序/超时/重试集中常量
 
 namespace newrpa {
 namespace icbc {
@@ -91,7 +93,7 @@ bool ICBCPlugin::WaitForElement(const std::string& selector,
             "(function(){ var s = document.querySelector('" + selector + "');"
             " return !!s && s.offsetWidth > 0 && s.offsetHeight > 0; })()";
         if (EvalBool(js)) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kFastPollMs));
     }
     return false;
 }
@@ -102,7 +104,7 @@ bool ICBCPlugin::WaitUrlContains(const std::string& sub, int timeoutMs) {
     while (std::chrono::steady_clock::now() < deadline) {
         std::string url = EvalStr("location.href");
         if (url.find(sub) != std::string::npos) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPollMs));
     }
     return false;
 }
@@ -165,7 +167,7 @@ bool ICBCPlugin::ClickElement(const std::string& selector) {
 std::string ICBCPlugin::HandleLoginPrompts() {
     // UKey / 证书选择框 — Chrome 可能弹原生对话框
     // 先等 2 秒看有没有新页面
-    std::this_thread::sleep_for(std::chrono::seconds(2));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPageSettleMs));
 
     // 如果 URL 包含 main.html / index_main 之类，说明登录成功
     if (WaitUrlContains("main", 5000) || WaitUrlContains("index_", 5000)) {
@@ -194,7 +196,7 @@ std::string ICBCPlugin::LoginImpl() {
     spdlog::info("[ICBC] Navigating to {}", cfg_.loginUrl);
 
     // 1. 导航到登录页
-    page_->Navigate(cfg_.loginUrl, 15000);
+    page_->Navigate(cfg_.loginUrl, tuning::kUrlWaitMs);
 
     // 2. 等登录表单出现
     // 工行登录页常见元素 id: userName / loginName / accountNo

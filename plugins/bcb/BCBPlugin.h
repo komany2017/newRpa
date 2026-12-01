@@ -10,6 +10,7 @@
 // ============================================================================
 
 #include "newrpa/arch/StateStore.h"
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/plugin/IBankPlugin.h"
 #include "newrpa/cdp/CDPSession.h"
 #include "newrpa/cdp/CDPDomains.h"
@@ -101,10 +102,12 @@ public:
 public:
     // --- P3: IBcbAutomationHost 桥接区（薄转发，行为与原私有 helper 完全一致） ---
     std::string HostEvalStr(const std::string& js) override { return EvalStr(js); }
-    std::string HostEvalStrQ(const std::string& js, int timeoutMs = 10000) override {
+    std::string HostEvalStrQ(const std::string& js,
+                             int timeoutMs = arch::tuning::kEvalTimeoutMs) override {
         return EvalStrQ(js, timeoutMs);
     }
-    std::string HostEvalStrAsync(const std::string& js, int timeoutMs = 10000) override {
+    std::string HostEvalStrAsync(const std::string& js,
+                                 int timeoutMs = arch::tuning::kEvalTimeoutMs) override {
         return EvalStrAsync(js, timeoutMs);
     }
     double HostEvalNum(const std::string& js) override { return EvalNum(js); }
@@ -141,7 +144,7 @@ private:
 
     // --- 便捷 helper ---
     bool WaitForElement(const std::string& selector,
-                        int timeoutMs = 10000);
+                        int timeoutMs = arch::tuning::kElementWaitMs);
     std::string EvalStr(const std::string& js);
     bool        EvalBool(const std::string& js);
     double      EvalNum(const std::string& js);
@@ -149,7 +152,7 @@ private:
                           const std::string& value);
     bool        ClickElementJs(const std::string& selector);
     bool        WaitUrlContains(const std::string& sub,
-                                int timeoutMs = 15000);
+                                int timeoutMs = arch::tuning::kUrlWaitMs);
 
     // 打开侧边菜单项（北京银行用 frame + 菜单树）
     bool OpenMenu(const std::vector<std::string>& menuPath);
@@ -164,7 +167,7 @@ private:
     std::vector<std::string> CaptureAndSaveDownload(
         const std::string& urlKeyword = "",
         const std::string& contentTypeKeyword = "spreadsheet",
-        int timeoutMs = 15000);
+        int timeoutMs = arch::tuning::kDownloadCaptureMs);
 
     // 从 bytes 数组写文件
     static bool WriteBinaryFile(const std::string& path,
@@ -200,7 +203,7 @@ private:
     // 轮询下载目录，把 before 之后出现的新文件重命名为 tag_原名
     std::vector<std::string> WaitForNewFiles(
         const std::vector<std::string>& before,
-        const std::string& tag, int timeoutMs = 12000);
+        const std::string& tag, int timeoutMs = arch::tuning::kNewFilesWaitMs);
     // 通用：导航->确定->抓表->下载->落盘；receipt=true 时先勾选/生成/选方式
     std::vector<std::string> DoExport(const std::string& route,
                                       const std::string& tag,
@@ -266,9 +269,9 @@ private:
     // 从页面提示解析目标字序列 → 按序用 HID 鼠标点击，再点「确定/验证」并等通过。
     // 返回空串=通过；否则失败原因（调用方再转人工）。
     // 容错版 EvalStr：页面忙/加载中导致的 CDP 超时只返回空串，不抛异常中断整个 run
-    std::string EvalStrQ(const std::string& js, int timeoutMs = 10000);
+    std::string EvalStrQ(const std::string& js, int timeoutMs = arch::tuning::kEvalTimeoutMs);
     // 异步版 EvalStr：JS 返回 Promise（用于 crossOrigin 重新加载图片并转 dataURL）
-    std::string EvalStrAsync(const std::string& js, int timeoutMs = 10000);
+    std::string EvalStrAsync(const std::string& js, int timeoutMs = arch::tuning::kEvalTimeoutMs);
     // 关掉北京银行「网银证书运行环境已升级」弹窗（#xtxAlert）。
     // 页面逻辑：sessionStorage.certDownload 为真即不再弹；已弹出则直接移除 DOM。
     // 返回移除的弹窗个数（0 = 本来就没弹）。
@@ -329,7 +332,8 @@ private:
     // -> 栈展开时 ChromeLauncher::Shutdown() 杀掉 Chrome，F5 调试随之中断。
     void DismissBcbJsDialog();
     // 带容错的 EvalBool：单次超时只返回 false，不把异常抛到 MainRun
-    bool EvalBoolQ(const std::string& js, int timeoutMs = 3000);
+    bool EvalBoolQ(const std::string& js,
+                   int timeoutMs = arch::tuning::kEvalTimeoutShortMs);
     // 取消 Chrome 置顶（登录前置顶后必须恢复，否则一直压住 VSCode 等窗口）
     void UnpinBcbChromeTopmost();
 };

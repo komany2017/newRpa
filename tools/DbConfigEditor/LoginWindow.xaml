@@ -1,22 +1,56 @@
 <Window x:Class="DbConfigEditor.LoginWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="配置库登录" Height="260" Width="460"
+        Title="配置库登录" Width="500"
+        SizeToContent="Height"
         WindowStartupLocation="CenterScreen" ResizeMode="NoResize">
-    <StackPanel Margin="24" VerticalAlignment="Center">
-        <TextBlock Text="加密配置库" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16"/>
-        <TextBlock Text="数据库文件:" Margin="0,0,0,4"/>
-        <DockPanel Margin="0,0,0,12">
-            <Button DockPanel.Dock="Right" Content="浏览..." Width="70" Margin="8,0,0,0" Click="Browse_Click"/>
+    <!--
+        用 SizeToContent="Height" 让窗口高度跟着内容走。
+        之前写死 Height="260" + VerticalAlignment="Center"：内容一旦超长，
+        会从上下两侧同时溢出，标题和按钮各被切掉一半。
+    -->
+    <Grid Margin="24,20,24,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 标题 -->
+        <TextBlock Grid.Row="0" Text="加密配置库"
+                   FontSize="18" FontWeight="SemiBold" Margin="0,0,0,18"/>
+
+        <!-- 数据库文件 -->
+        <TextBlock Grid.Row="1" Text="数据库文件:" Margin="0,0,0,6"/>
+        <DockPanel Grid.Row="2" Margin="0,0,0,14" LastChildFill="True">
+            <Button DockPanel.Dock="Right" Content="浏览..." Width="80" Height="26"
+                    Margin="8,0,0,0" Click="Browse_Click"/>
             <TextBox x:Name="DbPathBox" Height="26" VerticalContentAlignment="Center"/>
         </DockPanel>
-        <TextBlock Text="密码:" Margin="0,0,0,4"/>
-        <PasswordBox x:Name="PwdBox" Height="26" Margin="0,0,0,6"/>
-        <TextBlock x:Name="HintText" Foreground="Gray" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,10"
-                   Text="默认密码 1qazxsw2A（可用环境变量 NEWRPA_DB_PASS 覆盖）"/>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button Content="打开" Width="90" Height="30" Click="Open_Click" IsDefault="True"/>
-            <Button Content="取消" Width="90" Height="30" Margin="10,0,0,0" Click="Cancel_Click"/>
-        </StackPanel>
-    </StackPanel>
+
+        <!-- 密码 -->
+        <TextBlock Grid.Row="3" Text="密码:" Margin="0,0,0,6"/>
+        <PasswordBox Grid.Row="4" x:Name="PwdBox" Height="26" Margin="0,0,0,6"
+                     VerticalContentAlignment="Center"/>
+
+        <!-- 提示 + 按钮 -->
+        <Grid Grid.Row="5" Margin="0,0,0,16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="HintText" Grid.Column="0" VerticalAlignment="Center"
+                       Foreground="Gray" FontSize="11" TextWrapping="Wrap"
+                       Text="默认密码 1qazxsw2A（可用环境变量 NEWRPA_DB_PASS 覆盖）"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                        Margin="12,0,0,0">
+                <Button Content="打开" Width="88" Height="30" Click="Open_Click" IsDefault="True"/>
+                <Button Content="取消" Width="88" Height="30" Margin="10,0,0,0" Click="Cancel_Click"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
 </Window>

@@ -1,4 +1,6 @@
 #pragma once
+
+#include "newrpa/arch/Tuning.h"
 // ============================================================================
 // HidInput —— 单头盒子（HID 键盘 + HID 鼠标）的公共门面
 //
@@ -95,12 +97,14 @@ public:
 
     // 聚焦：点击元素中心 → 校验 activeElement → JS focus() 兜底。
     // 适合 tabindex=-1 的安全控件（_safepass / cfca 密码框等）。
-    bool FocusElement(const std::string& selector, int attempts = 3);
+    bool FocusElement(const std::string& selector,
+                      int attempts = arch::tuning::kFocusAttempts);
 
     // 硬件鼠标版聚焦：优先真 HID 点击元素中心（iProtect 等控件会无视
     // CDP 合成点击，焦点始终不落）；自动打开鼠标盒子并 CDP mousemove
     // 反推标定 origin；硬件通道不可用时自动退回 CDP 合成点击。
-    bool FocusElementHw(const std::string& selector, int attempts = 3);
+    bool FocusElementHw(const std::string& selector,
+                        int attempts = arch::tuning::kFocusAttempts);
 
     // ---------------------------------------------------------------- 键盘
     // 硬件键盘拟人输入（逐字 + 字间随机停顿 + 每 2~4 字一次长顿）。

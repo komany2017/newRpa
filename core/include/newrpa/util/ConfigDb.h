@@ -44,5 +44,64 @@ NEWRPA_API bool ConfigDbCheckPassword(const std::string& dbPath, std::string& er
 NEWRPA_API bool ConfigDbDecryptToFile(const std::string& dbPath, const std::string& outPath,
                                       std::string& errOut);
 
+// ----------------------------------------------------------------------------
+// 增量查询游标（query_state 表）
+//
+// 记录「某银行 + 某类查询」上一次成功查询到的结束日期（YYYY-MM-DD）。
+// 只 UPSERT 目标那一行，不整库重写，因此可以每轮巡检结束后安全调用。
+// 配置库被 config-import 整体重写时，该表不会被清空。
+// ----------------------------------------------------------------------------
+NEWRPA_API bool ConfigDbLoadQueryCursor(const std::string& dbPath,
+                                        const std::string& bank,
+                                        const std::string& action,
+                                        std::string& lastEndOut,
+                                        std::string& errOut);
+
+NEWRPA_API bool ConfigDbSaveQueryCursor(const std::string& dbPath,
+                                        const std::string& bank,
+                                        const std::string& action,
+                                        const std::string& lastEnd,
+                                        std::string& errOut);
+
+// ----------------------------------------------------------------------------
+// 登录守卫（login_guard 表）—— 防止连续输错导致银行侧锁号
+//
+// 规则：
+//   * 只有「凭证类错误」（密码错 / 用户名不存在 / 被拒）才计入 fail_count；
+//     页面没加载、元素找不到、超时这类环境问题不计入，避免误锁正常账户。
+//   * fail_count 达到 maxFails（约定 2）时自动置 locked=1。
+//   * locked=1 时拒绝登录，必须人工把 locked 改回 0（或清零 fail_count）
+//     才能恢复；这是刻意保留的人工复位闸门。
+// ----------------------------------------------------------------------------
+struct LoginGuard {
+    int         failCount = 0;   // 凭证类错误累计次数
+    bool        locked    = false; // true = 已锁定，拒绝登录
+    std::string lastError;       // 最后一次凭证错误原文（便于排查）
+};
+
+// 读取守卫状态；表里没有该银行记录时返回全零（未锁定）
+NEWRPA_API bool ConfigDbLoadLoginGuard(const std::string& dbPath,
+                                       const std::string& bank,
+                                       LoginGuard& out,
+                                       std::string& errOut);
+
+// 记录一次凭证错误（+1），达到 maxFails 自动锁定；返回写入后的状态
+NEWRPA_API bool ConfigDbRecordLoginFail(const std::string& dbPath,
+                                        const std::string& bank,
+                                        const std::string& lastError,
+                                        int maxFails,
+                                        LoginGuard& out,
+                                        std::string& errOut);
+
+// 人工复位：fail_count 与 locked 全部清零
+NEWRPA_API bool ConfigDbResetLoginGuard(const std::string& dbPath,
+                                        const std::string& bank,
+                                        std::string& errOut);
+
+// 登录成功后清空累计次数（等价于复位，但语义上用于正常成功路径）
+NEWRPA_API bool ConfigDbClearLoginFails(const std::string& dbPath,
+                                        const std::string& bank,
+                                        std::string& errOut);
+
 } // namespace util
 } // namespace newrpa

@@ -20,6 +20,7 @@
 
 #include "newrpa/arch/StateStore.h"
 #include "newrpa/plugin/IBankPlugin.h"
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/cdp/CDPSession.h"
 #include "newrpa/cdp/CDPDomains.h"
 #include "newrpa/chrome/ChromeBrowser.h"
@@ -105,23 +106,23 @@ public:
 
 private:
     // --- 便捷 helper ---
-    std::string EvalStr(const std::string& js, int timeoutMs = 10000);
-    bool        EvalBool(const std::string& js, int timeoutMs = 5000);
+    std::string EvalStr(const std::string& js, int timeoutMs = arch::tuning::kEvalTimeoutMs);
+    bool        EvalBool(const std::string& js, int timeoutMs = arch::tuning::kMenuWaitMs);
     // 轮询某 JS 条件为真
-    bool        WaitBool(const std::string& js, int timeoutMs = 15000,
+    bool        WaitBool(const std::string& js, int timeoutMs = arch::tuning::kUrlWaitMs,
                          int stepMs = 400);
 
     // iframe 文档前缀：顶层 iframe#iframepage（同源）
     static std::string IframeDoc();
     // 点顶层文档菜单（innerText 精确匹配），等 iframe.src 含 sub
     bool GotoMenu(const std::string& menuText, const std::string& iframeSub,
-                  int timeoutMs = 20000);
+                  int timeoutMs = arch::tuning::kWorkflowTimeoutMs);
 
     // 解析 Java bean toString 风格 "{k=v, k=v, ...}"
     static std::map<std::string, std::string> ParseBean(const std::string& s);
 
     // --- 登录专用 ---
-    bool WaitLoginForm(int timeoutMs = 20000);
+    bool WaitLoginForm(int timeoutMs = arch::tuning::kWorkflowTimeoutMs);
     // 关掉可能弹着的 JS alert/confirm（密码错误提示），否则 CDP evaluate 被挂起
     void DismissJsDialog();
 

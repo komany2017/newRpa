@@ -10,6 +10,7 @@
 
 #include "BCBPlugin.h"
 #include "newrpa/arch/Workflow.h"
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/util/StringUtils.h"
 #include "newrpa/ocr/ChaojiyingOcr.h"
 #include "newrpa/io/ExcelWriter.h"
@@ -49,6 +50,7 @@
 
 using namespace newrpa;
 namespace fs = std::filesystem;
+namespace tuning = newrpa::arch::tuning;   // 时序/超时/重试集中常量
 
 // 简单 CSV 行解析（处理双引号包裹的字段）
 static std::vector<std::string> SplitCsvLine(const std::string& line) {
@@ -172,7 +174,7 @@ void BCBPlugin::SetConfig(const plugin::BankConfig& cfg) {
     // 空 loginUrl 与旧 Login() 的默认 URL 一致，按演示版处理。
     variant_ = variant::MakeVariantForLoginUrl(
         cfg_.loginUrl.empty()
-            ? "https://cbank.bankofbeijing.com.cn:9081/login?redirect=%2F"
+            ? tuning::kBobLoginUrlDemo
             : cfg_.loginUrl);
     spdlog::info("[BCB] 版本变体: {}", variant_->name());
 }
@@ -276,7 +278,7 @@ bool BCBPlugin::WaitForElement(const std::string& selector, int timeoutMs) {
             "return false;"
             "})()";
         if (EvalBool(js)) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kFastPollMs));
     }
     return false;
 }
@@ -287,7 +289,7 @@ bool BCBPlugin::WaitUrlContains(const std::string& sub, int timeoutMs) {
     while (std::chrono::steady_clock::now() < deadline) {
         std::string url = EvalStr("location.href");
         if (url.find(sub) != std::string::npos) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPollMs));
     }
     return false;
 }
@@ -407,10 +409,10 @@ std::string BCBPlugin::BaseOrigin() {
     // 演示版：https://cbank.bankofbeijing.com.cn:9081
     const std::string& u = cfg_.loginUrl;
     size_t p = u.find("://");
-    if (p == std::string::npos) return "https://cbank.bankofbeijing.com.cn:9081";
+    if (p == std::string::npos) return tuning::kBobOriginDemo;
     size_t slash = u.find('/', p + 3);
     std::string origin = u.substr(0, slash == std::string::npos ? u.size() : slash);
-    return origin.empty() ? "https://cbank.bankofbeijing.com.cn:9081" : origin;
+    return origin.empty() ? tuning::kBobOriginDemo : origin;
 }
 
 bool BCBPlugin::GotoRoute(const std::string& route) {
@@ -418,11 +420,11 @@ bool BCBPlugin::GotoRoute(const std::string& route) {
     std::string url = BaseOrigin() + "/" + route;
     spdlog::info("[BCB] Goto {}", url);
     try {
-        session_->Call("Page.navigate", {{"url", url}}, 25000);
+        session_->Call("Page.navigate", {{"url", url}}, tuning::kNavigateCallMs);
     } catch (const std::exception& e) {
         spdlog::warn("[BCB] Page.navigate exception: {}", e.what());
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(2800));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kNavigateSettleMs));
     // 导航期间/导航后网银可能弹原生 confirm，挂起会让后续所有
     // Runtime.evaluate 卡到 3s 超时。这里先兜底 accept 一次再返回。
     DismissBcbJsDialog();
@@ -531,14 +533,14 @@ std::vector<std::string> BCBPlugin::DoQueryExport(const std::string& route,
 
     // 等页面表单渲染（带容错：单次 evaluate 超时不致命，最多重试 20 次；
     // 每轮顺手 accept 掉可能刚弹出的原生 confirm，避免后续调用全被阻塞）
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < tuning::kFormRenderRetries; ++i) {
         if (EvalBoolQ("!!document.querySelector('.el-date-editor')")) break;
         DismissBcbJsDialog();
-        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRenderWaitMs));
     }
 
     if (!begin.empty() && !end.empty()) SetQueryDateRange(begin, end);
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRenderWaitMs));
 
     // 先关掉可能残留的「日期错误」提示弹窗
     EvalBool("(function(){var b=document.querySelectorAll('.el-message-box button');"
@@ -546,7 +548,7 @@ std::vector<std::string> BCBPlugin::DoQueryExport(const std::string& route,
              "return false;})()");
 
     ClickButtonByText("确定");
-    std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSubmitSettleMs));
 
     // 抓表格 → data.json（用查询版专用解析，避免 el-table 表头/数据错位）
     std::string tables = DumpQueryTableJson();
@@ -582,26 +584,26 @@ std::vector<std::string> BCBPlugin::DoQueryExport(const std::string& route,
                 "var d=vm.store.states.data;var n=0;"
                 "for(var k=0;k<d.length;k++){try{vm.toggleRowSelection(d[k],true);n++;}catch(e){}}"
                 "out.push(i+':'+d.length+'/'+n);}return JSON.stringify(out);})()");
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPlusSettleMs));
         EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b)"
                  "{if((e.innerText||'').trim()==='生成回单'&&!e.disabled){e.click();return true;}}"
                  "return false;})()");
-        std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSubmitSettleMs));
         EvalBool("(function(){var e=document.querySelectorAll('.el-dialog label,.el-dialog .el-radio');"
                  "for(var x of e){if((x.innerText||'').indexOf('方式一')>=0){x.click();return true;}}"
                  "return false;})()");
-        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kDialogSettleMs));
         bool conf = EvalBool("(function(){var b=document.querySelectorAll('.el-dialog button');"
                              "for(var e of b){if((e.innerText||'').replace(/\\s+/g,'')==='确认')"
                              "{e.click();return true;}}return false;})()");
         if (!conf) EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b)"
                             "{if((e.innerText||'').trim()==='确认'&&!e.disabled){e.click();return true;}}"
                             "return false;})()");
-        std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSlipConfirmMs));
         EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b)"
                  "{if((e.innerText||'').trim()==='刷新'&&!e.disabled){e.click();return true;}}"
                  "return false;})()");
-        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRefreshSettleMs));
     }
 
     ClickDownloadWithConfirm();
@@ -678,13 +680,13 @@ bool BCBPlugin::GenerateReceiptForSelection() {
                         "for(var e of b){if((e.innerText||'').trim()==='生成回单'&&!e.disabled)"
                         "{e.click();return true;}}return false;})()");
     if (!gen) { spdlog::warn("[BCB] 未找到可用的「生成回单」按钮"); return false; }
-    std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSubmitSettleMs));
 
     // 方式一（PDF）
     EvalBool("(function(){var e=document.querySelectorAll('.el-dialog label,.el-dialog .el-radio');"
              "for(var x of e){if((x.innerText||'').indexOf('方式一')>=0){x.click();return true;}}"
              "return false;})()");
-    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kDialogSettleMs));
 
     // 确认（优先弹窗内）
     bool conf = EvalBool("(function(){var b=document.querySelectorAll('.el-dialog button');"
@@ -694,13 +696,13 @@ bool BCBPlugin::GenerateReceiptForSelection() {
         conf = EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b)"
                         "{if((e.innerText||'').trim()==='确认'&&!e.disabled){e.click();return true;}}"
                         "return false;})()");
-    std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSlipConfirmMs));
 
     // 刷新出可下载的回单
     EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b)"
              "{if((e.innerText||'').trim()==='刷新'&&!e.disabled){e.click();return true;}}"
              "return false;})()");
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRefreshSettleMs));
     return conf;
 }
 
@@ -712,21 +714,21 @@ std::vector<std::string> BCBPlugin::DoQueryExportPerRow(const std::string& route
     EnableNativeDownloads();
     GotoRoute(route);
 
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < tuning::kFormRenderRetries; ++i) {
         if (EvalBoolQ("!!document.querySelector('.el-date-editor')")) break;
         DismissBcbJsDialog();
-        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRenderWaitMs));
     }
 
     if (!begin.empty() && !end.empty()) SetQueryDateRange(begin, end);
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRenderWaitMs));
 
     EvalBool("(function(){var b=document.querySelectorAll('.el-message-box button');"
              "for(var e of b){if((e.innerText||'').trim()==='确定'){e.click();return true;}}"
              "return false;})()");
 
     ClickButtonByText("确定");
-    std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSubmitSettleMs));
 
     // 1) 落盘两份数据：DOM 二维表（保持原格式）+ Vue 全字段（含流水号/账号）
     std::string tables = DumpQueryTableJson();
@@ -771,9 +773,9 @@ std::vector<std::string> BCBPlugin::DoQueryExportPerRow(const std::string& route
     // 2) 一行一行：只勾这一行 → 生成 → 下载（失败重试 1 次）
     //    P7：重试与等待收归 RetryPolicy / WaitPolicy，参数来自 AppContext。
     arch::WaitPolicy wait;
-    wait.timeoutMs = 20000;
+    wait.timeoutMs = tuning::kWorkflowTimeoutMs;
     arch::RetryPolicy retry;
-    retry.attempts = 2;
+    retry.attempts = tuning::kRetryAttempts;
     retry.delayMs = 0;
     for (int k = 0; k < n; ++k) {
         char seq[16];
@@ -815,7 +817,7 @@ std::vector<std::string> BCBPlugin::DoQueryExportPerRow(const std::string& route
             spdlog::warn("[BCB] 第 {}/{} 行未捕获到下载文件", k + 1, n);
         else
             saved.insert(saved.end(), r.value().begin(), r.value().end());
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRowGapMs));
     }
 
     // 3) 轮末兜底：捕捉落盘晚于行内等待窗的文件（不在轮次基线且未被认领）
@@ -904,8 +906,8 @@ void BCBPlugin::ClickDownloadWithConfirm() {
     bool clicked = ClickButtonByText("下载");
     if (!clicked) ClickButtonByText("下 载");
     // 二次确认弹窗（参考 rpa_bob_excel.cpp）
-    for (int k = 0; k < 14; ++k) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    for (int k = 0; k < tuning::kDownloadConfirmPolls; ++k) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kShortWaitMs));
         if (ClickDialogButton("下载")) { spdlog::info("[BCB] 二次确认: 已点下载"); break; }
         if (ClickDialogButton("确定")) { spdlog::info("[BCB] 二次确认: 已点确定"); break; }
     }
@@ -958,7 +960,7 @@ std::vector<std::string> BCBPlugin::DoExport(const std::string& route,
     EnableNativeDownloads();
     GotoRoute(route);
     ClickButtonByText("确定");
-    std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kBalanceSettleMs));
 
     // 抓表格 → data.json
     std::string tables = DumpTablesJson();
@@ -985,17 +987,17 @@ std::vector<std::string> BCBPlugin::DoExport(const std::string& route,
                 "if(!t||!t.__vue__)return 'no-vue';var vm=t.__vue__;"
                 "var d=vm.store&&vm.store.states&&vm.store.states.data;if(!d)return 'no-data';"
                 "for(var x of d)vm.toggleRowSelection(x,true);return String(d.length);})()");
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPlusSettleMs));
         EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b){if((e.innerText||'').trim()==='生成回单'&&!e.disabled){e.click();return true;}}return false;})()");
-        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSlipGenerateMs));
         EvalBool("(function(){var e=document.querySelectorAll('.el-dialog label,.el-dialog .el-radio,.el-message-box label');"
                  "for(var x of e){if((x.innerText||'').indexOf('方式一')>=0){x.click();return true;}}return false;})()");
-        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kDialogSettleMs));
         bool conf = EvalBool("(function(){var b=document.querySelectorAll('.el-dialog button');for(var e of b){if((e.innerText||'').replace(/\\s+/g,'')==='确认'){e.click();return true;}}return false;})()");
         if (!conf) EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b){if((e.innerText||'').trim()==='确认'&&!e.disabled){e.click();return true;}}return false;})()");
-        std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSlipConfirmMs));
         EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b){if((e.innerText||'').trim()==='刷新'&&!e.disabled){e.click();return true;}}return false;})()");
-        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRefreshSettleMs));
     }
 
     ClickDownloadWithConfirm();
@@ -1127,13 +1129,13 @@ std::string BCBPlugin::RunAllAccountsImpl() {
     std::multimap<std::string ,std::string> fileAccountMap;
     for (size_t oi = 0; oi < orgs.size(); ++oi) {
         SetSelByValue(0, orgs[oi].second);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPageLoadSettleMs));
         auto accs = SelOptions(accIdxBase);
         for (size_t ai = 0; ai < accs.size(); ++ai) {
             SetSelByValue(accIdxBase, accs[ai].second);
-            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSelectSettleMs));
             ClickButtonByText("确定");
-            std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPageSettleMs));
             auto before = SnapshotDownloadDir(DownloadDir());
             ClickDownloadWithConfirm();
             std::string acctTag = accs[ai].second;
@@ -1152,13 +1154,13 @@ std::string BCBPlugin::RunAllAccountsImpl() {
     orgs = SelOptions(0);
     for (size_t oi = 0; oi < orgs.size(); ++oi) {
         SetSelByValue(0, orgs[oi].second);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPageLoadSettleMs));
         auto accs = SelOptions(accIdxBase);
         for (size_t ai = 0; ai < accs.size(); ++ai) {
             SetSelByValue(accIdxBase, accs[ai].second);
-            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSelectSettleMs));
             ClickButtonByText("确定");
-            std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPageSettleMs));
             auto before = SnapshotDownloadDir(DownloadDir());
             ClickDownloadWithConfirm();
             std::string acctTag = accs[ai].second;
@@ -1174,7 +1176,7 @@ std::string BCBPlugin::RunAllAccountsImpl() {
         EnableNativeDownloads();
         GotoRoute("AM/AM1/TAM1A01");
         ClickButtonByText("确定");
-        std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kBalanceSettleMs));
         std::string tables = DumpTablesJson();
         if (!tables.empty() && tables != "[]")
             SaveTextFile((fs::path(DownloadDir()) / "余额_全部账号_data.json").string(), tables);
@@ -1190,14 +1192,14 @@ std::string BCBPlugin::RunAllAccountsImpl() {
     orgs = SelOptions(0);
     for (size_t oi = 0; oi < orgs.size(); ++oi) {
         SetSelByValue(0, orgs[oi].second);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPageLoadSettleMs));
         auto accs = SelOptions(accIdxBase);
         for (size_t ai = 0; ai < accs.size(); ++ai) {
             SetSelByValue(accIdxBase, accs[ai].second);
-            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSelectSettleMs));
             // 回单页"确定"用首个可见匹配（页面有多个同名按钮，避免点错）
             EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b){var t=(e.innerText||'').trim();if(t==='确定'&&e.offsetParent!==null&&!e.disabled){e.click();return true;}}return false;})()");
-            std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSlipTableSettleMs));
             auto before = SnapshotDownloadDir(DownloadDir());
             // 回单：勾选 → 生成 → 方式一 → 确认 → 刷新 → 下载
             // 用探测脚本验证过的内联 JS，避开可见性/多按钮匹配歧义
@@ -1213,21 +1215,21 @@ std::string BCBPlugin::RunAllAccountsImpl() {
                 "return JSON.stringify({tables:ts.length,done:out,"
                 "checked:document.querySelectorAll('.el-checkbox.is-checked').length});})()");
             spdlog::info("[BCB] 回单勾选(toggleRowSelection)={}", picked);
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPlusSettleMs));
             bool gen = EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b){if((e.innerText||'').trim()==='生成回单'&&!e.disabled){e.click();return true;}}return false;})()");
-            std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSubmitSettleMs));
             std::string dlgDump = EvalStr("(function(){var ds=document.querySelectorAll('.el-dialog,.el-message-box');var o=[];for(var d of ds){if(getComputedStyle(d).display==='none')continue;o.push((d.innerText||'').substring(0,120));}return JSON.stringify(o);})()");
             spdlog::info("[BCB] 回单gen={} 弹窗={}", gen, dlgDump);
             bool mode = EvalBool("(function(){var e=document.querySelectorAll('.el-dialog label,.el-dialog .el-radio,.el-message-box label');"
                      "for(var x of e){if((x.innerText||'').indexOf('方式一')>=0){x.click();return true;}}return false;})()");
-            std::this_thread::sleep_for(std::chrono::milliseconds(600));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kDialogSettleMs));
             // "确认"按钮：优先弹窗内，其次全局第一个匹配
             bool conf = EvalBool("(function(){var b=document.querySelectorAll('.el-dialog button,.el-message-box button');for(var e of b){if((e.innerText||'').replace(/\\s+/g,'')==='确认'){e.click();return true;}}return false;})()");
             if (!conf) conf = EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b){if((e.innerText||'').replace(/\\s+/g,'')==='确认'&&!e.disabled){e.click();return true;}}return false;})()");
             spdlog::info("[BCB] 回单流程 picked={} gen={} mode={} conf={}", picked, gen, mode, conf);
-            std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSlipConfirmMs));
             EvalBool("(function(){var b=document.querySelectorAll('button');for(var e of b){var t=(e.innerText||'').trim();if(t==='刷新'&&!e.disabled){e.click();return true;}}return false;})()");
-            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRefreshSettleMs));
             ClickDownloadWithConfirm();
             std::string acctTag = accs[ai].second;
             std::string shortAcc = acctTag.size() >= 4 ? acctTag.substr(acctTag.size()-4) : acctTag;
@@ -1285,13 +1287,13 @@ bool BCBPlugin::OpenMenu(const std::vector<std::string>& menuPath) {
                         std::chrono::milliseconds(5000);
         while (std::chrono::steady_clock::now() < deadline) {
             if (EvalBool(js)) { found = true; break; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kShortWaitMs));
         }
         if (!found) {
             spdlog::warn("[BCB] Menu item '{}' not found", item);
             return false;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kDialogSettleMs));
     }
     return true;
 }
@@ -1363,7 +1365,7 @@ bool BCBPlugin::ClickExportButton() {
             spdlog::info("[BCB] Export button clicked");
             return true;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kShortWaitMs));
     }
     spdlog::warn("[BCB] Export button not found");
     return false;
@@ -1402,7 +1404,7 @@ std::vector<std::string> BCBPlugin::CaptureAndSaveDownload(
     net_->StartCaptureDownload(urlKeyword, contentTypeKeyword);
 
     // 2. 等一小段时间让下载触发
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPlusSettleMs));
 
     // 3. 等下载到达（最多 timeoutMs）
     auto captures = net_->StopCaptureDownload(timeoutMs);
@@ -1502,7 +1504,7 @@ std::string BCBPlugin::LoginImpl() {
     if (loggedIn_.IsLoggedIn()) return "already logged in";
 
     std::string url = cfg_.loginUrl.empty()
-        ? "https://cbank.bankofbeijing.com.cn:9081/login?redirect=%2F"
+        ? tuning::kBobLoginUrlDemo
         : cfg_.loginUrl;
 
     // 查询版与演示版是完全不同的流程（账号+密码+顶象滑块 vs 企业+证书+登录密码）
@@ -1515,14 +1517,14 @@ std::string BCBPlugin::LoginImpl() {
     std::string curUrl = EvalStr("location.href");
     if (curUrl.find("bankofbeijing.com.cn") != std::string::npos) {
         spdlog::info("[BCB] Already on target page, skip navigate");
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPlusSettleMs));
     } else {
         spdlog::info("[BCB] Navigating to {}", url);
-        page_->Navigate(url, 30000);
+        page_->Navigate(url, tuning::kLoginNavigateMs);
     }
 
     // 给 Vue SPA 渲染时间
-    std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPageSettleMs));
 
     // 等密码框
     bool formOk = WaitForElement("input[type='password']", 5000);
@@ -1570,7 +1572,7 @@ std::string BCBPlugin::LoginImpl() {
             })()
         )";
         EvalBool(jsSetCorp);
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kShortWaitMs));
     }
 
     // --- 2. 证书密码 ---
@@ -1624,7 +1626,7 @@ std::string BCBPlugin::LoginImpl() {
             })()
         )";
         EvalBool(jsSetUser);
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kShortWaitMs));
     }
 
     // --- 4. 登录密码 ---
@@ -1706,7 +1708,7 @@ std::string BCBPlugin::LoginImpl() {
     }
 
     // --- 6. 等跳转 ---
-    std::this_thread::sleep_for(std::chrono::seconds(3));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSubmitSettleMs));
     std::string afterUrl = EvalStr("location.href");
     spdlog::info("[BCB] After login URL: {}", afterUrl);
 
@@ -1958,7 +1960,7 @@ std::string BCBPlugin::HttpDirectImpl() {
     }
     if (origin.empty()) {
         origin = cfg_.loginUrl.empty()
-            ? "https://cbank.bankofbeijing.com.cn:9081"
+            ? tuning::kBobOriginDemo
             : cfg_.loginUrl.substr(0, cfg_.loginUrl.find('/', 8));
     }
     summary << "Origin: " << origin << "\n";
@@ -2223,7 +2225,7 @@ std::string BCBPlugin::ManualTakeover() {
             spdlog::warn("[BCB] 第 {} 次登录失败：{}{}（已点确定，重新加载并重填，还剩 {} 次机会）",
                          submits, popText, credIssue ? " [凭证类]" : " [验证码类]",
                          kMaxSubmits - submits);
-            try { session_->Call("Page.reload", {{"ignoreCache", true}}, 10000); } catch (...) {}
+            try { session_->Call("Page.reload", {{"ignoreCache", true}}, tuning::kSessionCallMs); } catch (...) {}
             Sleep(6000);
             DismissCertPopup();   // reload 后证书提示可能再弹
             bool refilled = false;
@@ -2327,7 +2329,7 @@ bool BCBPlugin::FillQueryAccountPwd() {
     Sleep(300);
     std::string accno = cfg_.account.empty() ? "20000037755514660017646" : cfg_.account;
     try {
-        session_->Call("Input.insertText", {{"text", accno}}, 5000);
+        session_->Call("Input.insertText", {{"text", accno}}, tuning::kMenuWaitMs);
     } catch (...) { return false; }
     Sleep(500);
     // 等密码控件就绪：点掉弹窗/重新加载后 #inputId2 可能还没渲染出来
@@ -2428,7 +2430,7 @@ std::string BCBPlugin::LoginQuery() {
     if (loggedIn_.IsLoggedIn()) return "already logged in";
 
     const std::string kQueryUrl =
-        "https://cbank.bankofbeijing.com.cn/login?redirect=%2F&version=query";
+        tuning::kBobLoginUrlQuery;
     std::string url = cfg_.loginUrl.empty() ? kQueryUrl : cfg_.loginUrl;
     if (url.find("version=query") == std::string::npos) url = kQueryUrl;
 
@@ -2449,7 +2451,7 @@ std::string BCBPlugin::LoginQuery() {
     if (curUrl.find("bankofbeijing.com.cn") == std::string::npos ||
         curUrl.find("version=query") == std::string::npos) {
         spdlog::info("[BCB] Navigating to {}", url);
-        page_->Navigate(url, 30000);
+        page_->Navigate(url, tuning::kLoginNavigateMs);
         Sleep(5000);
     }
     // 登录前：Chrome 窗口置顶 + 最大化 + 前置。
@@ -2483,7 +2485,7 @@ std::string BCBPlugin::LoginQuery() {
     }
     // 自动重试上限：非凭证类失败一律自动重试到 10 次，之后才转人工。
     // 只有「用户名/密码错误」这类凭证问题立即停 —— 重试无意义且可能锁账号。
-    const int kMaxAutoAttempts = 10;
+    const int kMaxAutoAttempts = tuning::kBobSliderAutoAttempts;
     auto IsCredentialError = [](const std::string& t) -> bool {
         // 凭证错误特征词；「加载中/验证中/请稍候」是瞬时状态，绝不当错误
         static const char* kWord[] = {
@@ -2506,7 +2508,7 @@ std::string BCBPlugin::LoginQuery() {
         spdlog::info("[BCB] ===== 查询版登录自动尝试 {}/{} =====",
                      attempt, kMaxAutoAttempts);
         if (attempt > 1) {
-            try { session_->Call("Page.reload", {{"ignoreCache", true}}, 10000); }
+            try { session_->Call("Page.reload", {{"ignoreCache", true}}, tuning::kSessionCallMs); }
             catch (...) {}
             Sleep(8000);
         }
@@ -2546,8 +2548,8 @@ std::string BCBPlugin::LoginQuery() {
 
         // 等跳转，期间若弹窗是「凭证错误」立即停；「加载中」等瞬时文本忽略。
         bool left = false;
-        for (int i = 0; i < 15; ++i) {
-            Sleep(1000);
+        for (int i = 0; i < tuning::kBobLoginRedirectPolls; ++i) {
+            Sleep(tuning::kRedirectPollMs);
             curUrl = EvalStr("location.href");
             if (curUrl.find("/login") == std::string::npos) { left = true; break; }
             std::string pop = PopupText();
@@ -2599,7 +2601,7 @@ std::string BCBPlugin::LoginQuery() {
         }
     }
     // 复位后重新填表，再呼唤人工
-    try { session_->Call("Page.reload", {{"ignoreCache", true}}, 10000); } catch (...) {}
+    try { session_->Call("Page.reload", {{"ignoreCache", true}}, tuning::kSessionCallMs); } catch (...) {}
     Sleep(7000);
     DismissCertPopup();   // 人工接管前也清一次，别让人看见弹窗
     if (!WaitForElement("input[placeholder*=\"账号\"]", 10000))

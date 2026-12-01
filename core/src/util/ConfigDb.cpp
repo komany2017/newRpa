@@ -36,10 +36,14 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
+#include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <vector>
+
+namespace fs = std::filesystem;
 
 namespace newrpa {
 namespace util {
@@ -190,6 +194,13 @@ bool EnsureSchema(sqlite3* db, std::string& err) {
         "CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY, value_json TEXT NOT NULL, kind TEXT NOT NULL);",
         "CREATE TABLE IF NOT EXISTS http_task(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, save_as TEXT NOT NULL, method TEXT NOT NULL);",
         "CREATE TABLE IF NOT EXISTS bank(id INTEGER PRIMARY KEY, bank_name TEXT NOT NULL, display_name TEXT NOT NULL, login_url TEXT NOT NULL, operator_id TEXT NOT NULL, account TEXT NOT NULL, password TEXT NOT NULL, cert_password TEXT NOT NULL, chrome_port INTEGER NOT NULL, chrome_profile_dir TEXT NOT NULL, company TEXT NOT NULL, note TEXT NOT NULL, extra_json TEXT NOT NULL);",
+        // 增量查询游标：每次成功查询后记录该银行该类任务的上次结束日期，
+        // 下次查询从「上次结束日 + 1 天」接续。与业务配置分离，只增不删。
+        "CREATE TABLE IF NOT EXISTS query_state(bank TEXT NOT NULL, action TEXT NOT NULL, last_end TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(bank,action));",
+        // 登录守卫：按银行记录凭证类错误累计次数。达到 2 次即 locked=1，
+        // 之后拒绝登录；必须人工把 locked 改回 0（或清零 fail_count）才可再登录。
+        // 只记凭证错误，页面超时/控件找不到这类环境问题不计入。
+        "CREATE TABLE IF NOT EXISTS login_guard(bank TEXT PRIMARY KEY, fail_count INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');",
     };
     for (auto* sql : kSql)
         if (!Exec(db, sql, err)) return false;
@@ -466,6 +477,8 @@ bool ConfigDbWrite(const std::string& dbPath, const std::string& jsonText, std::
                             "DELETE FROM crypto;", "DELETE FROM ocr;", "DELETE FROM prefs;",
                             "DELETE FROM http_task;", "DELETE FROM bank;"})
         if (!Exec(db.get(), sql, err)) return false;
+    // 注意：query_state（增量游标）与 login_guard（登录锁）不在清理范围内——
+// 配置重写不应丢掉查询进度，也不应顺手把被锁的银行解锁。
 
     // settings：顶层标量（含下划线注释字段）
     for (auto it = root.begin(); it != root.end(); ++it) {
@@ -571,6 +584,231 @@ bool ConfigDbWrite(const std::string& dbPath, const std::string& jsonText, std::
     db.reset();
     if (!EncryptDbFile(tmp, dbPath, err)) return false;
     return true;
+}
+
+// ----------------------------------------------------------------------------
+// 增量查询游标（query_state 表）
+//
+// 与 ConfigDbWrite 分开实现：只 UPSERT 一行，不整库重写，
+// 避免频繁巡检时反复解密/加密整个配置库。
+// ----------------------------------------------------------------------------
+bool ConfigDbLoadQueryCursor(const std::string& dbPath, const std::string& bank,
+                             const std::string& action, std::string& lastEndOut,
+                             std::string& err) {
+    lastEndOut.clear();
+    const std::string tmp = TempDbPath(dbPath);
+    if (!DecryptDbFile(dbPath, tmp, err)) return false;
+
+    std::unique_ptr<sqlite3, DbCloser> db;
+    sqlite3* raw = nullptr;
+    if (sqlite3_open(tmp.c_str(), &raw) != SQLITE_OK) {
+        err = raw ? sqlite3_errmsg(raw) : "open failed";
+        if (raw) sqlite3_close(raw);
+        std::error_code ec; fs::remove(tmp, ec);
+        return false;
+    }
+    db.reset(raw);
+    if (!EnsureSchema(db.get(), err)) return false;
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db.get(),
+            "SELECT last_end FROM query_state WHERE bank=?1 AND action=?2;",
+            -1, &st, nullptr) != SQLITE_OK) {
+        err = sqlite3_errmsg(db.get());
+        return false;
+    }
+    sqlite3_bind_text(st, 1, bank.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 2, action.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(st) == SQLITE_ROW) lastEndOut = ColText(st, 0);
+    sqlite3_finalize(st);
+
+    db.reset();
+    std::error_code ec; fs::remove(tmp, ec);
+    return true;
+}
+
+bool ConfigDbSaveQueryCursor(const std::string& dbPath, const std::string& bank,
+                             const std::string& action, const std::string& lastEnd,
+                             std::string& err) {
+    const std::string tmp = TempDbPath(dbPath);
+    if (!DecryptDbFile(dbPath, tmp, err)) return false;
+
+    std::unique_ptr<sqlite3, DbCloser> db;
+    sqlite3* raw = nullptr;
+    if (sqlite3_open(tmp.c_str(), &raw) != SQLITE_OK) {
+        err = raw ? sqlite3_errmsg(raw) : "open failed";
+        if (raw) sqlite3_close(raw);
+        std::error_code ec; fs::remove(tmp, ec);
+        return false;
+    }
+    db.reset(raw);
+    if (!EnsureSchema(db.get(), err)) return false;
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db.get(),
+            "INSERT INTO query_state(bank,action,last_end,updated_at) "
+            "VALUES(?1,?2,?3,?4) "
+            "ON CONFLICT(bank,action) DO UPDATE SET last_end=?3, updated_at=?4;",
+            -1, &st, nullptr) != SQLITE_OK) {
+        err = sqlite3_errmsg(db.get());
+        return false;
+    }
+    Bind(st, 1, bank);
+    Bind(st, 2, action);
+    Bind(st, 3, lastEnd);
+    Bind(st, 4, std::to_string(std::time(nullptr)));
+    const bool ok = ExecStmt(st, db.get(), err);
+    if (!ok) return false;
+
+    db.reset();
+    if (!EncryptDbFile(tmp, dbPath, err)) return false;
+    return true;
+}
+
+// ----------------------------------------------------------------------------
+// 登录守卫（login_guard 表）
+//
+// fail_count  凭证类错误累计次数（只有凭证错误 +1）
+// locked      1 = 已锁定，拒绝登录，必须人工改回 0
+// 达到 kLoginGuardMaxFails 次即自动置 locked=1。
+// ----------------------------------------------------------------------------
+namespace {
+// 打开解密后的临时库并确保 schema；失败时清理临时文件
+bool OpenDecryptedDb(const std::string& dbPath, const std::string& tmp,
+                     std::unique_ptr<sqlite3, DbCloser>& db, std::string& err) {
+    if (!DecryptDbFile(dbPath, tmp, err)) return false;
+    sqlite3* raw = nullptr;
+    if (sqlite3_open(tmp.c_str(), &raw) != SQLITE_OK) {
+        err = raw ? sqlite3_errmsg(raw) : "open failed";
+        if (raw) sqlite3_close(raw);
+        std::error_code ec; fs::remove(tmp, ec);
+        return false;
+    }
+    db.reset(raw);
+    if (!EnsureSchema(db.get(), err)) return false;
+    return true;
+}
+} // namespace
+
+bool ConfigDbLoadLoginGuard(const std::string& dbPath, const std::string& bank,
+                            LoginGuard& out, std::string& err) {
+    out = LoginGuard{};
+    const std::string tmp = TempDbPath(dbPath);
+    std::unique_ptr<sqlite3, DbCloser> db;
+    if (!OpenDecryptedDb(dbPath, tmp, db, err)) return false;
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db.get(),
+            "SELECT fail_count,locked,last_error FROM login_guard WHERE bank=?1;",
+            -1, &st, nullptr) != SQLITE_OK) {
+        err = sqlite3_errmsg(db.get());
+        db.reset(); std::error_code ec; fs::remove(tmp, ec);
+        return false;
+    }
+    sqlite3_bind_text(st, 1, bank.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        out.failCount = ColInt(st, 0, 0);
+        out.locked    = ColInt(st, 1, 0) != 0;
+        out.lastError = ColText(st, 2);
+    }
+    sqlite3_finalize(st);
+
+    db.reset();
+    std::error_code ec; fs::remove(tmp, ec);
+    return true;
+}
+
+bool ConfigDbRecordLoginFail(const std::string& dbPath, const std::string& bank,
+                             const std::string& lastError, int maxFails,
+                             LoginGuard& out, std::string& err) {
+    const std::string tmp = TempDbPath(dbPath);
+    std::unique_ptr<sqlite3, DbCloser> db;
+    if (!OpenDecryptedDb(dbPath, tmp, db, err)) return false;
+
+    // 先读当前值
+    LoginGuard cur;
+    {
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db.get(),
+                "SELECT fail_count,locked FROM login_guard WHERE bank=?1;",
+                -1, &st, nullptr) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, bank.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(st) == SQLITE_ROW) {
+                cur.failCount = ColInt(st, 0, 0);
+                cur.locked    = ColInt(st, 1, 0) != 0;
+            }
+            sqlite3_finalize(st);
+        }
+    }
+    // 已锁定则不再累加，保持原有描述
+    if (cur.locked) {
+        out = cur;
+        db.reset(); std::error_code ec; fs::remove(tmp, ec);
+        return true;
+    }
+
+    const int nextCount = cur.failCount + 1;
+    const int locked    = (maxFails > 0 && nextCount >= maxFails) ? 1 : 0;
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db.get(),
+            "INSERT INTO login_guard(bank,fail_count,locked,last_error,updated_at) "
+            "VALUES(?1,?2,?3,?4,?5) "
+            "ON CONFLICT(bank) DO UPDATE SET fail_count=?2, locked=?3, "
+            "last_error=?4, updated_at=?5;",
+            -1, &st, nullptr) != SQLITE_OK) {
+        err = sqlite3_errmsg(db.get());
+        db.reset(); std::error_code ec; fs::remove(tmp, ec);
+        return false;
+    }
+    sqlite3_bind_text(st, 1, bank.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 2, nextCount);
+    sqlite3_bind_int(st, 3, locked);
+    Bind(st, 4, lastError);
+    Bind(st, 5, std::to_string(std::time(nullptr)));
+    const bool ok = ExecStmt(st, db.get(), err);
+    if (!ok) { db.reset(); std::error_code ec; fs::remove(tmp, ec); return false; }
+
+    db.reset();
+    if (!EncryptDbFile(tmp, dbPath, err)) return false;
+
+    out.failCount = nextCount;
+    out.locked    = locked != 0;
+    out.lastError = lastError;
+    return true;
+}
+
+bool ConfigDbResetLoginGuard(const std::string& dbPath, const std::string& bank,
+                             std::string& err) {
+    const std::string tmp = TempDbPath(dbPath);
+    std::unique_ptr<sqlite3, DbCloser> db;
+    if (!OpenDecryptedDb(dbPath, tmp, db, err)) return false;
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db.get(),
+            "INSERT INTO login_guard(bank,fail_count,locked,last_error,updated_at) "
+            "VALUES(?1,0,0,'',?2) "
+            "ON CONFLICT(bank) DO UPDATE SET fail_count=0, locked=0, "
+            "last_error='', updated_at=?2;",
+            -1, &st, nullptr) != SQLITE_OK) {
+        err = sqlite3_errmsg(db.get());
+        db.reset(); std::error_code ec; fs::remove(tmp, ec);
+        return false;
+    }
+    sqlite3_bind_text(st, 1, bank.c_str(), -1, SQLITE_TRANSIENT);
+    Bind(st, 2, std::to_string(std::time(nullptr)));
+    const bool ok = ExecStmt(st, db.get(), err);
+    if (!ok) { db.reset(); std::error_code ec; fs::remove(tmp, ec); return false; }
+
+    db.reset();
+    if (!EncryptDbFile(tmp, dbPath, err)) return false;
+    return true;
+}
+
+// 成功登录后清空累计次数（不碰 locked：锁定状态下根本不会走到登录成功）
+bool ConfigDbClearLoginFails(const std::string& dbPath, const std::string& bank,
+                             std::string& err) {
+    return ConfigDbResetLoginGuard(dbPath, bank, err);
 }
 
 } // namespace util

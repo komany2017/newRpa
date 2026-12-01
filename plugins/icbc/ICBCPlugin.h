@@ -7,6 +7,7 @@
 
 #include "newrpa/arch/StateStore.h"
 #include "newrpa/plugin/IBankPlugin.h"
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/cdp/CDPSession.h"
 #include "newrpa/cdp/CDPDomains.h"
 #include "newrpa/chrome/ChromeBrowser.h"
@@ -94,7 +95,7 @@ private:
     // 等元素出现（最多 timeoutMs 毫秒），返回 runtime objectId
     // selector: CSS selector，或带 frameId 前缀的形式
     bool WaitForElement(const std::string& selector,
-                        int timeoutMs = 10000);
+                        int timeoutMs = arch::tuning::kEvalTimeoutMs);
 
     // 用 JS 表达式执行，返回字符串值
     std::string EvalStr(const std::string& js);
@@ -112,7 +113,7 @@ private:
 
     // 等 URL 包含某子串（页面跳转）
     bool WaitUrlContains(const std::string& sub,
-                         int timeoutMs = 15000);
+                         int timeoutMs = arch::tuning::kUrlWaitMs);
 
     // 处理登录过程中的 UKey / 软键盘 / 验证码
     std::string HandleLoginPrompts();

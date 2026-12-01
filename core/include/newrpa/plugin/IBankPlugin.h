@@ -42,7 +42,11 @@ namespace plugin {
 
 // 银行配置（从旧项目的 BankObject 简化过来）
 struct NEWRPA_API BankConfig {
-    std::string bankName;     // "ICBC" / "TZB" / ...
+    std::string bankName;     // "ICBC" / "TZB" / ...  决定用哪个插件
+    // 实例唯一标识：同一银行可有多个账号/功能入口，靠它区分。
+    // 留空时自动回退为 bankName，因此老配置无需改动。
+    // 登录锁、增量游标、Cookie 文件都以它为主键。
+    std::string instanceId;
     std::string displayName;  // 工行 / 台州银行
     std::string loginUrl;
     std::string operatorId;   // 操作员号
@@ -62,6 +66,22 @@ struct NEWRPA_API BankConfig {
     std::string note;         // 备注
     std::string chromeProfileDir; // 按银行覆盖 Chrome profile（空 = 用全局 chromeProfileDir）
     int         chromePort = 0;   // 按银行覆盖 CDP 端口（0 = 用全局 chromePort）
+
+    // 按银行、按任务配置的查询起始日期（YYYY-MM-DD，可空）。
+    // 语义：仅作为「首次查询」的起点；一旦有增量游标，仍按「上次结束日+1天」
+    // 接续，避免每轮重复拉取同一段数据。留空则回退全局 batchIntervalDays。
+    std::string histranBegin;     // 历史交易起始日
+    std::string slipBegin;        // 电子回单起始日
+    // 结束日期（YYYY-MM-DD，可空）。留空则用默认规则：
+    // 历史交易到昨天、电子回单到当天。
+    std::string histranEnd;
+    std::string slipEnd;
+
+    // 取实例唯一标识：优先 instanceId，未填则回退 bankName。
+    // 登录锁 / 增量游标 / Cookie 文件名一律用它，避免同名银行互相覆盖。
+    const std::string& InstanceKey() const {
+        return instanceId.empty() ? bankName : instanceId;
+    }
 };
 
 // 单笔流水/交易记录（和旧项目 Huidan 对应）

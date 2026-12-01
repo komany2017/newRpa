@@ -14,3 +14,4 @@
 #include "newrpa/arch/Strategy.h"
 #include "newrpa/arch/PluginBase.h"
 #include "newrpa/arch/Raii.h"
+#include "newrpa/arch/Tuning.h"

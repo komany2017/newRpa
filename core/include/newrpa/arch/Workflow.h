@@ -8,6 +8,7 @@
 
 #include "newrpa/arch/Result.h"
 #include "newrpa/arch/Context.h"
+#include "newrpa/arch/Tuning.h"
 
 #include <chrono>
 #include <functional>
@@ -24,9 +25,9 @@ namespace arch {
 // 默认值来自 BCB 实测：轮询 500ms、下载等 20s、落盘后再观察 1.5s。
 // ----------------------------------------------------------------------------
 struct WaitPolicy {
-    int intervalMs = 500;   // 轮询间隔
-    int timeoutMs  = 20000; // 总超时
-    int settleMs   = 1500;  // 命中后继续观察，收集同批第二个文件
+    int intervalMs = tuning::kWorkflowIntervalMs;   // 轮询间隔
+    int timeoutMs  = tuning::kWorkflowTimeoutMs; // 总超时
+    int settleMs   = tuning::kWorkflowSettleMs;  // 命中后继续观察，收集同批第二个文件
 };
 
 class Deadline {
@@ -49,7 +50,7 @@ private:
 };
 
 struct RetryPolicy {
-    int attempts = 2;  // 总尝试次数（首次 + 重试）
+    int attempts = tuning::kRetryAttempts;  // 总尝试次数（首次 + 重试）
     int delayMs  = 0;  // 每次重试前的等待；下载场景为 0
 
     // fn 接收 1-based attempt 序号，返回 Result<T>；仅 retryable 错误重试
@@ -95,8 +96,9 @@ private:
 // 装饰器：只对 retryable 错误重试
 class RetryStep : public IWorkflowStep {
 public:
-    RetryStep(std::unique_ptr<IWorkflowStep> inner, int attempts = 3,
-              int delayMs = 2000)
+    RetryStep(std::unique_ptr<IWorkflowStep> inner,
+              int attempts = tuning::kRetryStepAttempts,
+              int delayMs = tuning::kRetryDelayMs)
         : inner_(std::move(inner)), attempts_(attempts), delayMs_(delayMs) {}
 
     std::string name() const override {
@@ -121,8 +123,8 @@ public:
 
 private:
     std::unique_ptr<IWorkflowStep> inner_;
-    int attempts_ = 3;
-    int delayMs_  = 2000;
+    int attempts_ = tuning::kRetryStepAttempts;
+    int delayMs_  = tuning::kRetryDelayMs;
 };
 
 class WorkflowPipeline {

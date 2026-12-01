@@ -3,6 +3,7 @@
 // Config — 配置加载（JSON / INI）
 // ============================================================================
 #include "newrpa/plugin/IBankPlugin.h"
+#include "newrpa/arch/Tuning.h"
 #include <string>
 #include <vector>
 
@@ -12,7 +13,7 @@ namespace util {
 struct GlobalConfig {
     // Chrome 启动
     std::string chromePath;     // 空 = 自动查找
-    int         chromePort = 9222;
+    int         chromePort = arch::tuning::kDefaultCdpPort;
     std::string chromeProfileDir; // 空 = 临时目录
     bool        headless = false;
 
@@ -53,6 +54,20 @@ struct GlobalConfig {
     // 日志
     std::string logLevel = "info";
     std::string logFile;          // 空 = 控制台
+
+    // 批量巡检（batch 动作；写在 config.db 的 settings 表顶层）
+    int batchIntervalSec  = 300;  // 每轮巡检之间的间隔秒数
+    int batchRounds       = 1;    // 计划轮数，0 = 无限循环
+    int batchIntervalDays = 30;   // 历史交易/电子回单回溯天数
+    // 每日固定时刻（"HH:MM" 列表）。非空则忽略 batchIntervalSec，
+    // 改为每天在指定时刻触发，例如 ["09:00","17:30"]。
+    std::vector<std::string> batchDailyTimes;
+
+    // ---- 审计与告警（batch 使用）----
+    bool        auditEnabled = true;      // 是否写审计日志（logs/audit_*.jsonl）
+    bool        alertEnabled = true;      // 是否启用失败告警
+    std::string alertDir     = "alerts";  // 告警文件目录
+    std::string alertWebhook;             // Webhook 地址（空 = 只写本地文件）
 
     // 银行列表
     std::vector<plugin::BankConfig> banks;

@@ -5,11 +5,14 @@
 // ============================================================================
 
 #include "CMBPlugin.h"
+#include "newrpa/arch/Tuning.h"
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <thread>
+
+namespace tuning = newrpa::arch::tuning;   // 时序/超时/重试集中常量
 
 namespace newrpa {
 namespace cmb {
@@ -59,7 +62,7 @@ bool CMBPlugin::WaitForElement(const std::string& selector, int timeoutMs) {
                     std::chrono::milliseconds(timeoutMs);
     while (std::chrono::steady_clock::now() < deadline) {
         if (EvalBool(js, 1000)) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kFastPollMs));
     }
     return false;
 }
@@ -94,7 +97,7 @@ bool CMBPlugin::TypePassword(const std::string& password) {
     // 聚焦 CFCA 控件
     EvalStr("(function(){var e=document.querySelector('.cfca_passwaord_container');"
             "if(!e)return 'no';e.focus();e.click();return 'ok'})()");
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPollMs));
 
     const char* dotsJs =
         "(function(){var e=document.getElementById('password1');"
@@ -106,15 +109,15 @@ bool CMBPlugin::TypePassword(const std::string& password) {
             nlohmann::json p = {{"type", "char"},
                                 {"text", ch},
                                 {"unmodifiedText", ch}};
-            try { session_->Call("Input.dispatchKeyEvent", p, 5000); }
+            try { session_->Call("Input.dispatchKeyEvent", p, tuning::kMenuWaitMs); }
             catch (...) { return false; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kTinyPollMs));
         }
         return true;
     };
 
     if (!sendChars(0, password.size())) return false;
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRenderWaitMs));
 
     // 回读圆点数，控件偶发吞字时补齐（最多 5 轮）
     for (int round = 0; round < 5; ++round) {
@@ -123,7 +126,7 @@ bool CMBPlugin::TypePassword(const std::string& password) {
         try { dots = (size_t)std::stoul(d); } catch (...) {}
         if (dots >= password.size()) break;
         if (!sendChars(dots, password.size())) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kShortWaitMs));
     }
     std::string d = EvalStr(dotsJs);
     size_t dots = 0;
@@ -139,11 +142,11 @@ std::string CMBPlugin::LoginImpl() {
         return "error: CMB loginUrl not configured";
 
     spdlog::info("[CMB] 导航到 {}", cfg_.loginUrl);
-    try { page_->Navigate(cfg_.loginUrl, 30000); }
+    try { page_->Navigate(cfg_.loginUrl, tuning::kLoginNavigateMs); }
     catch (const std::exception& e) {
         return std::string("error: navigate failed: ") + e.what();
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPageSettleMs));
 
     if (!WaitForElement("#loginName", 10000))
         return "error: login form not found";
@@ -167,7 +170,7 @@ std::string CMBPlugin::LoginImpl() {
 
     // 等跳转或错误提示
     for (int i = 0; i < 20; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRedirectPollMs));
         std::string url = EvalStr("location.href", 3000);
         if (!url.empty() && url.find("/login") == std::string::npos) {
             loggedIn_.MarkLoggedIn();

@@ -7,6 +7,7 @@
 // 所有 Domain 都挂在 CDPSession 上，CDPSession 已经 Connect() 好。
 // ============================================================================
 
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/cdp/CDPSession.h"
 #include <string>
 #include <vector>
@@ -26,7 +27,8 @@ public:
     explicit PageDomain(CDPSession* s) : s_(s) {}
 
     // 导航到 URL，等 loadEventFired（最多 timeoutMs）
-    bool Navigate(const std::string& url, int timeoutMs = 15000);
+    bool Navigate(const std::string& url,
+                  int timeoutMs = arch::tuning::kNavigateWaitMs);
 
     // 截全屏 PNG（base64）
     std::string CaptureScreenshotBase64();
@@ -54,16 +56,20 @@ public:
     // 在 main frame 执行 JS，返回求值结果（json）
     json Evaluate(const std::string& expression,
                   const std::string& returnByValue = "true",
-                  int timeoutMs = 10000,
+                  int timeoutMs = arch::tuning::kEvalTimeoutMs,
                   bool awaitPromise = false);
 
     // 简化版：直接把 JS 当字符串运行，取 returnValue.value
-    std::string EvalString(const std::string& js, int timeoutMs = 3000);
+    std::string EvalString(const std::string& js,
+                           int timeoutMs = arch::tuning::kEvalTimeoutShortMs);
 
     // 异步版：JS 返回 Promise，等待 resolve 后取 value（加载图片等场景）
-    std::string EvalStringAsync(const std::string& js, int timeoutMs = 10000);
-    bool        EvalBool(const std::string& js, int timeoutMs = 3000);
-    double      EvalNumber(const std::string& js, int timeoutMs = 3000);
+    std::string EvalStringAsync(const std::string& js,
+                                int timeoutMs = arch::tuning::kEvalTimeoutMs);
+    bool        EvalBool(const std::string& js,
+                         int timeoutMs = arch::tuning::kEvalTimeoutShortMs);
+    double      EvalNumber(const std::string& js,
+                           int timeoutMs = arch::tuning::kEvalTimeoutShortMs);
 
     // callFunctionOn —— 对特定执行上下文（frame）里的 objectId 调用方法
     json CallFunctionOn(const std::string& functionDeclaration,
@@ -176,7 +182,8 @@ public:
     void StartCaptureDownload(const std::string& urlKeyword = "",
                               const std::string& contentTypeKeyword = "spreadsheet");
     // 停止捕获，返回捕获到的所有下载
-    std::vector<ResponseBody> StopCaptureDownload(int timeoutMs = 10000);
+    std::vector<ResponseBody> StopCaptureDownload(
+        int timeoutMs = arch::tuning::kStopCaptureMs);
 
 private:
     CDPSession* s_;

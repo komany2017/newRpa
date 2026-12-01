@@ -827,6 +827,142 @@
             "stopAtEntry": false, "externalConsole": false,
             "MIMode": "gdb", "miDebuggerPath": "E:/Workdaddy/mingw64/bin/gdb.exe",
             "preLaunchTask": "Build + Copy DLLs"
+        },
+
+        // ================================================================
+        // --- 批量巡检（batch）---
+        //
+        // 语义：
+        //   * 不带 --bank = 全量巡检：所有银行 ×（余额/当日/历史/回单）全跑一遍
+        //   * 带   --bank = 只跑该银行的四类任务
+        //   每轮间隔 / 轮数 / 回溯天数在 config.db 的 settings 表：
+        //     batchIntervalSec(300)  batchRounds(1, 0=无限)  batchIntervalDays(30)
+        //
+        // 容错：单家银行异常或准备失败只跳过该银行，不中断整轮；
+        //       已锁定的银行直接跳过（复位需改 config.db 的 login_guard 表）。
+        //
+        // 断点建议：
+        //   app/commands/BatchRunner.cpp  BuildBatchQueue / RunBatchQueue
+        //                                 ComputeDateWindow（增量日期接续）
+        //   app/commands/BankCommands.h   LoginViaPlugin（登录守卫）
+        //   core/src/util/ConfigDb.cpp    ConfigDbRecordLoginFail
+        // ================================================================
+
+        // ★ 全量巡检：一次跑完所有银行的四类查询
+        {
+            "name": "★ 批量巡检 全量 (所有银行 x 4类任务)",
+            "type": "cppdbg", "request": "launch",
+            "program": "${workspaceFolder}/build-mingw/bin/newrpa.exe",
+            "args": [
+                "batch",
+                "--config", "${workspaceFolder}/build-mingw/bin/config.db"
+            ],
+            "cwd": "${workspaceFolder}/build-mingw/bin",
+            "environment": [
+                { "name": "PATH", "value": "E:/Workdaddy/mingw64/opt/bin;E:/Workdaddy/mingw64/bin;E:/Workdaddy/mingw32/mingw32/bin;${workspaceFolder}/build-mingw/bin;${workspaceFolder}/build-mingw/bin/plugins;${env:PATH}" },
+                { "name": "PYTHONHOME", "value": "E:/Workdaddy/mingw64/opt" },
+                { "name": "PYTHONPATH", "value": "" }
+            ],
+            "stopAtEntry": false, "externalConsole": false,
+            "MIMode": "gdb", "miDebuggerPath": "E:/Workdaddy/mingw64/bin/gdb.exe",
+            "setupCommands": [
+                { "description": "Enable pretty print (gdb Python 已修复，std::string 直接显示值)", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ],
+            "preLaunchTask": "Build + Copy DLLs",
+            "symbolLoadInfo": { "loadAll": true, "exception": "" },
+            "internalConsoleOptions": "openOnSessionStart"
+        },
+
+        // 单银行巡检：弹框选一家银行，只跑它的四类任务
+        {
+            "name": "★ 批量巡检 单银行 (选银行)",
+            "type": "cppdbg", "request": "launch",
+            "program": "${workspaceFolder}/build-mingw/bin/newrpa.exe",
+            "args": [
+                "batch",
+                "--bank", "${input:bankPick}",
+                "--config", "${workspaceFolder}/build-mingw/bin/config.db"
+            ],
+            "cwd": "${workspaceFolder}/build-mingw/bin",
+            "environment": [
+                { "name": "PATH", "value": "E:/Workdaddy/mingw64/opt/bin;E:/Workdaddy/mingw64/bin;E:/Workdaddy/mingw32/mingw32/bin;${workspaceFolder}/build-mingw/bin;${workspaceFolder}/build-mingw/bin/plugins;${env:PATH}" },
+                { "name": "PYTHONHOME", "value": "E:/Workdaddy/mingw64/opt" },
+                { "name": "PYTHONPATH", "value": "" }
+            ],
+            "stopAtEntry": false, "externalConsole": false,
+            "MIMode": "gdb", "miDebuggerPath": "E:/Workdaddy/mingw64/bin/gdb.exe",
+            "setupCommands": [
+                { "description": "Enable pretty print (gdb Python 已修复，std::string 直接显示值)", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ],
+            "preLaunchTask": "Build + Copy DLLs",
+            "symbolLoadInfo": { "loadAll": true, "exception": "" },
+            "internalConsoleOptions": "openOnSessionStart"
+        },
+
+        // ================================================================
+        // --- 登录解锁（login_guard）---
+        //
+        // 背景：凭证错误累计 2 次会自动锁定该银行，锁定后拒绝登录，
+        //       必须人工复位才能恢复。这两个配置就是复位入口。
+        //
+        // 复位内容：fail_count -> 0, locked -> 0, last_error 清空
+        // 只对被锁定的银行生效；未锁定的银行会提示「无需复位」。
+        //
+        // 断点建议：
+        //   app/main.cpp                  MainUnlock
+        //   core/src/util/ConfigDb.cpp    ConfigDbResetLoginGuard
+        // ================================================================
+
+        // 解锁指定银行：F5 前弹框选银行
+        {
+            "name": "★ 登录解锁 单银行 (选银行)",
+            "type": "cppdbg", "request": "launch",
+            "program": "${workspaceFolder}/build-mingw/bin/newrpa.exe",
+            "args": [
+                "unlock",
+                "--bank", "${input:bankPick}",
+                "--config", "${workspaceFolder}/build-mingw/bin/config.db"
+            ],
+            "cwd": "${workspaceFolder}/build-mingw/bin",
+            "environment": [
+                { "name": "PATH", "value": "E:/Workdaddy/mingw64/opt/bin;E:/Workdaddy/mingw64/bin;E:/Workdaddy/mingw32/mingw32/bin;${workspaceFolder}/build-mingw/bin;${workspaceFolder}/build-mingw/bin/plugins;${env:PATH}" },
+                { "name": "PYTHONHOME", "value": "E:/Workdaddy/mingw64/opt" },
+                { "name": "PYTHONPATH", "value": "" }
+            ],
+            "stopAtEntry": false, "externalConsole": false,
+            "MIMode": "gdb", "miDebuggerPath": "E:/Workdaddy/mingw64/bin/gdb.exe",
+            "setupCommands": [
+                { "description": "Enable pretty print (gdb Python 已修复，std::string 直接显示值)", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ],
+            "preLaunchTask": "Build + Copy DLLs",
+            "symbolLoadInfo": { "loadAll": true, "exception": "" },
+            "internalConsoleOptions": "openOnSessionStart"
+        },
+
+        // 解锁所有银行：一次把全部银行恢复为可登录
+        {
+            "name": "★ 登录解锁 全部银行 (--all)",
+            "type": "cppdbg", "request": "launch",
+            "program": "${workspaceFolder}/build-mingw/bin/newrpa.exe",
+            "args": [
+                "unlock",
+                "--all",
+                "--config", "${workspaceFolder}/build-mingw/bin/config.db"
+            ],
+            "cwd": "${workspaceFolder}/build-mingw/bin",
+            "environment": [
+                { "name": "PATH", "value": "E:/Workdaddy/mingw64/opt/bin;E:/Workdaddy/mingw64/bin;E:/Workdaddy/mingw32/mingw32/bin;${workspaceFolder}/build-mingw/bin;${workspaceFolder}/build-mingw/bin/plugins;${env:PATH}" },
+                { "name": "PYTHONHOME", "value": "E:/Workdaddy/mingw64/opt" },
+                { "name": "PYTHONPATH", "value": "" }
+            ],
+            "stopAtEntry": false, "externalConsole": false,
+            "MIMode": "gdb", "miDebuggerPath": "E:/Workdaddy/mingw64/bin/gdb.exe",
+            "setupCommands": [
+                { "description": "Enable pretty print (gdb Python 已修复，std::string 直接显示值)", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ],
+            "preLaunchTask": "Build + Copy DLLs",
+            "symbolLoadInfo": { "loadAll": true, "exception": "" },
+            "internalConsoleOptions": "openOnSessionStart"
         }
     ]
 }

@@ -45,6 +45,10 @@ internal sealed class ConfigRepository : IDisposable
             "CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY, value_json TEXT NOT NULL, kind TEXT NOT NULL);",
             "CREATE TABLE IF NOT EXISTS http_task(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, save_as TEXT NOT NULL, method TEXT NOT NULL);",
             "CREATE TABLE IF NOT EXISTS bank(id INTEGER PRIMARY KEY, bank_name TEXT NOT NULL, display_name TEXT NOT NULL, login_url TEXT NOT NULL, operator_id TEXT NOT NULL, account TEXT NOT NULL, password TEXT NOT NULL, cert_password TEXT NOT NULL, chrome_port INTEGER NOT NULL, chrome_profile_dir TEXT NOT NULL, company TEXT NOT NULL, note TEXT NOT NULL, extra_json TEXT NOT NULL);",
+            // 登录守卫：凭证错误累计次数 + 锁定标志（与 C++ ConfigDb.cpp 一致）
+            "CREATE TABLE IF NOT EXISTS login_guard(bank TEXT PRIMARY KEY, fail_count INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');",
+            // 增量查询游标：记录上次查询结束日期
+            "CREATE TABLE IF NOT EXISTS query_state(bank TEXT NOT NULL, action TEXT NOT NULL, last_end TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(bank,action));",
         };
         foreach (var sql in ddl) Exec(sql);
     }
@@ -161,6 +165,43 @@ internal sealed class ConfigRepository : IDisposable
         cmd.CommandText = "SELECT COALESCE(MAX(id),0)+1 FROM bank;";
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
+
+    // ---- login_guard（登录锁）----
+    public List<LoginGuardRow> GetLoginGuards() => Query(
+        "SELECT bank,fail_count,locked,last_error,updated_at FROM login_guard ORDER BY bank;",
+        r => new LoginGuardRow {
+            Bank = S(r,0), FailCount = r.GetInt32(1), Locked = r.GetInt32(2),
+            LastError = S(r,3), UpdatedAt = S(r,4) });
+
+    // 解锁：fail_count 与 locked 一起清零，并清掉上次错误描述
+    public void UnlockBank(string bank) => Exec(
+        "INSERT INTO login_guard(bank,fail_count,locked,last_error,updated_at) VALUES($b,0,0,'',$t) " +
+        "ON CONFLICT(bank) DO UPDATE SET fail_count=0, locked=0, last_error='', updated_at=$t;",
+        ("$b", bank), ("$t", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")));
+
+    // 锁定：便于人为预置锁定状态
+    public void LockBank(string bank, int failCount) => Exec(
+        "INSERT INTO login_guard(bank,fail_count,locked,last_error,updated_at) VALUES($b,$f,1,'manual lock by editor',$t) " +
+        "ON CONFLICT(bank) DO UPDATE SET fail_count=$f, locked=1, last_error='manual lock by editor', updated_at=$t;",
+        ("$b", bank), ("$f", failCount), ("$t", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")));
+
+    public void DeleteLoginGuard(string bank) => Exec(
+        "DELETE FROM login_guard WHERE bank=$b;", ("$b", bank));
+
+    // ---- query_state（增量游标）----
+    public List<QueryStateRow> GetQueryStates() => Query(
+        "SELECT bank,action,last_end,updated_at FROM query_state ORDER BY bank,action;",
+        r => new QueryStateRow {
+            Bank = S(r,0), Action = S(r,1), LastEnd = S(r,2), UpdatedAt = S(r,3) });
+
+    public void UpdateQueryCursor(string bank, string action, string lastEnd) => Exec(
+        "INSERT INTO query_state(bank,action,last_end,updated_at) VALUES($b,$a,$e,$t) " +
+        "ON CONFLICT(bank,action) DO UPDATE SET last_end=$e, updated_at=$t;",
+        ("$b", bank), ("$a", action), ("$e", lastEnd),
+        ("$t", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")));
+
+    public void DeleteQueryState(string bank, string action) => Exec(
+        "DELETE FROM query_state WHERE bank=$b AND action=$a;", ("$b", bank), ("$a", action));
 
     public void Dispose() => _conn.Dispose();
 }

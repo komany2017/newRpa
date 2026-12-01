@@ -20,6 +20,7 @@
 #include <thread>
 #include <memory>
 
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/NewRpaExport.h"
 #include <nlohmann/json.hpp>
 
@@ -54,7 +55,7 @@ public:
     // 返回 result 字段（成功）或 throw std::runtime_error（失败）
     json Call(const std::string& method,
               const json& params = json::object(),
-              int timeoutMs = 10000);
+              int timeoutMs = arch::tuning::kSessionCallMs);
 
     // 仅发命令不关心结果（比如 Page.enable）
     void CallNoWait(const std::string& method,

@@ -14,6 +14,7 @@
 // ============================================================================
 
 #include "CCBPlugin.h"
+#include "newrpa/arch/Tuning.h"
 
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
@@ -22,6 +23,8 @@
 #include <chrono>
 #include <cctype>
 #include <thread>
+
+namespace tuning = newrpa::arch::tuning;   // 时序/超时/重试集中常量
 
 namespace newrpa {
 namespace ccb {
@@ -183,10 +186,10 @@ bool CCBPlugin::WaitFrame(const std::string& code, int timeoutMs) {
                     std::chrono::milliseconds(timeoutMs);
     while (std::chrono::steady_clock::now() < deadline) {
         if (EvalStr(js, 3000) == "1") {
-            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kShortWaitMs));
             return true;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kNarrowPollMs));
     }
     spdlog::error("[CCB] 功能页 iframe {} 未就绪", frameId);
     return false;
@@ -213,19 +216,19 @@ std::string CCBPlugin::LoginImpl() {
         return "error: CCB account/operatorId/password not configured";
 
     spdlog::info("[CCB] 导航到登录页");
-    try { page_->Navigate(cfg_.loginUrl, 30000); }
+    try { page_->Navigate(cfg_.loginUrl, tuning::kLoginNavigateMs); }
     catch (const std::exception& e) {
         return std::string("error: navigate failed: ") + e.what();
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kSlipGenerateMs));
 
     // 等表单就绪
     bool ready = false;
-    for (int i = 0; i < 40; ++i) {
+    for (int i = 0; i < tuning::kCcbPasswordReadyRetries; ++i) {
         if (EvalBool("(function(){return !!document.getElementById('LOG_PWD')})()", 3000)) {
             ready = true; break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kShortWaitMs));
     }
     if (!ready) return "error: login form not found";
 
@@ -245,7 +248,7 @@ std::string CCBPlugin::LoginImpl() {
     if (!fill("#CUSTOMERID", cfg_.account))       return "error: fill CUSTOMERID failed";
     if (!fill("#USERID", cfg_.operatorId))        return "error: fill USERID failed";
     if (!fill("#LOG_PWD", cfg_.password))         return "error: fill LOG_PWD failed";
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRenderWaitMs));
 
     // 按钮是否解禁
     std::string dis = EvalStr(
@@ -261,8 +264,8 @@ std::string CCBPlugin::LoginImpl() {
     if (clicked != "ok") return "error: click login failed";
 
     // 等跳转：离开登录页即成功
-    for (int i = 0; i < 25; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    for (int i = 0; i < tuning::kCcbRedirectRetries; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRedirectPollMs));
         std::string url = EvalStr("location.href", 3000);
         if (url.empty()) continue;
         bool leftLogin = url.find("demo_login") == std::string::npos &&
@@ -270,11 +273,11 @@ std::string CCBPlugin::LoginImpl() {
         if (leftLogin) {
             // 等框架与 taskBar 就绪
             bool taskBarOk = false;
-            for (int k = 0; k < 20; ++k) {
+            for (int k = 0; k < tuning::kCcbTaskBarRetries; ++k) {
                 if (EvalBool("(function(){return !!(window.taskBar&&typeof window.taskBar.createWin==='function')})()", 3000)) {
                     taskBarOk = true; break;
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPlusSettleMs));
             }
             loggedIn_.MarkLoggedIn(url);
             spdlog::info("[CCB] 登录成功: {} (taskBar={})", url,
@@ -305,7 +308,7 @@ arch::Result<arch::LoginOutcome> CCBPlugin::Login() {
 // ---------------------------------------------------------------------------
 bool CCBPlugin::PrepareAccount(const std::string& code) {
     if (!OpenFunc(code, "活期账户", "FN00001.htm")) return false;
-    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPageLoadSettleMs));
 
     // 勾选第一个 ACC_NO 复选框（未勾选时点「实时余额」会弹"请选择账户"）
     std::string r = EvalInFrame(code,
@@ -342,8 +345,8 @@ CCBPlugin::QueryBalance() {
 
     // 等表头出现「账面余额」
     bool ok = false;
-    for (int i = 0; i < 30; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    for (int i = 0; i < tuning::kCcbBalanceRetries; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kDialogSettleMs));
         if (EvalInFrame(code, "return (d.body.innerText||'').indexOf('账面余额')>=0?'1':'0'") == "1") {
             ok = true; break;
         }
@@ -435,7 +438,7 @@ CCBPlugin::QueryDetail(const std::string& stDt, const std::string& edDt) {
         "var w=f.contentWindow;if(typeof w.detailQuery!=='function')return 'no-fn';"
         "w.detailQuery();return 'ok';");
     if (r != "ok") return RetT::Fail("bank.query_failed", "明细表单打开失败: " + r);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRefreshSettleMs));
 
     // 日期赋值（原生 setter，触发 change）
     std::string setDt = EvalInFrame(code,
@@ -460,8 +463,8 @@ CCBPlugin::QueryDetail(const std::string& stDt, const std::string& edDt) {
 
     // 等结果页（FN00012.htm，iframe id 不变）
     bool ok = false;
-    for (int i = 0; i < 40; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    for (int i = 0; i < tuning::kCcbResultRetries; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kDialogSettleMs));
         if (EvalInFrame(code, "return (d.body.innerText||'').indexOf('交易时间')>=0?'1':'0'") == "1") {
             ok = true; break;
         }
@@ -569,7 +572,7 @@ CCBPlugin::DownBankSlip(const plugin::DateRange& range) {
     const std::string code = "0513";
     if (!OpenFunc(code, "电子回单查询", "FN01001.htm"))
         return RetT::Fail("bank.slip_failed", "打开电子回单页失败");
-    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kPageLoadSettleMs));
 
     // 设日期
     std::string setDt = EvalInFrame(code,
@@ -591,8 +594,8 @@ CCBPlugin::DownBankSlip(const plugin::DateRange& range) {
 
     // 等结果
     bool ok = false;
-    for (int i = 0; i < 30; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    for (int i = 0; i < tuning::kCcbSlipRetries; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kDialogSettleMs));
         if (EvalInFrame(code, "return (d.body.innerText||'').indexOf('回单编号')>=0?'1':'0'") == "1") {
             ok = true; break;
         }

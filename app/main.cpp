@@ -26,10 +26,13 @@
 #include "newrpa/util/Config.h"
 #include "newrpa/util/LogSetup.h"
 #include "commands/BankCommands.h"
+#include "RunSession.h"
 #include "newrpa/arch/Context.h"
+#include "newrpa/arch/Tuning.h"
 #include "newrpa/util/StringUtils.h"
 #include "newrpa/crypto/Crypto.h"
 #include "newrpa/util/ConfigDb.h"
+#include "newrpa/util/SingleInstance.h"
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -45,6 +48,7 @@
 #include <vector>
 
 namespace fs = std::filesystem;
+namespace tuning = newrpa::arch::tuning; // 时序/超时/重试集中常量
 
 static void PrintUsage() {
     std::cout << R"(
@@ -54,6 +58,14 @@ Usage:
   newrpa.exe init
   newrpa.exe chrome [--port PORT] [--headless] [--profile DIR]
   newrpa.exe list
+  newrpa.exe unlock --bank BANK [--config FILE]   人工复位被锁定的银行
+  newrpa.exe unlock --all [--config FILE]         复位所有银行
+  newrpa.exe batch [--bank BANK] [--config FILE]
+                    批量巡检: 一次遍历所有银行的余额/今日交易/历史交易/电子回单
+                    不指定 --bank = 全量; 指定 = 只跑该银行
+                    调度参数见 config.db: batchIntervalSec / batchRounds /
+                    batchIntervalDays / batchDailyTimes
+                    (batchRounds=0 为常驻, Ctrl+C 可中断等待并优雅退出)
   newrpa.exe run --bank BANK_NAME --action ACTION [options]
   newrpa.exe ocr --file IMG.png [--codetype 1004]   超级鹰打码自测（公共凭据）
   newrpa.exe encrypt --value 明文     密码加密，输出 enc:v1:... （密钥: config crypto.aesKey）
@@ -107,14 +119,15 @@ struct Args {
     std::string begin, end;
     std::string amount, nums, paccno, no;
     std::string file, codeType; // ocr: 图片路径 / codetype
-    std::string value;          // encrypt/decrypt/sign/verify: 待处理的串
-    std::string signature;      // verify: base64 签名
+    std::string value; // encrypt/decrypt/sign/verify: 待处理的串
+    std::string signature; // verify: base64 签名
     std::string fromFile, toFile; // config-import / config-export
-    size_t rsaBits = 2048;      // keygen-rsa: 密钥位数
+    size_t rsaBits = 2048; // keygen-rsa: 密钥位数
     int chromePort = 0;
     bool noLaunch = false;
     bool headless = false;
     bool reuseCookie = false;
+    bool        all = false;      // unlock --all：复位所有银行
     std::string profileDir;
     std::string logFile; // --log-file，空表示用默认路径
 
@@ -137,6 +150,15 @@ struct Args {
                 a.cmd = "chrome";
             } else if (s == "run") {
                 a.cmd = "run";
+            } else if (s == "batch") {
+                a.cmd = "batch";
+                // batch 支持可选的 --bank：不指定 = 全部银行一次跑完；
+                // 指定则只跑该银行的四类任务。
+                if (i + 1 < argc && std::string(argv[i + 1]).rfind("--", 0) != 0) {
+                    a.bank = argv[++i];
+                }
+            } else if (s == "unlock") {
+                a.cmd = "unlock";
             } else if (s == "ocr") {
                 a.cmd = "ocr";
             } else if (s == "encrypt") {
@@ -167,8 +189,7 @@ struct Args {
                 next(a.toFile);
             else if (s == "--bits") {
                 if (i + 1 < argc) a.rsaBits = (size_t)std::stoul(argv[++i]);
-            }
-            else if (s == "--codetype")
+            } else if (s == "--codetype")
                 next(a.codeType);
             else if (s == "--action")
                 next(a.action);
@@ -196,6 +217,8 @@ struct Args {
                 a.headless = true;
             } else if (s == "--reuse-cookie") {
                 a.reuseCookie = true;
+            } else if (s == "--all") {
+                a.all = true;
             } else if (s == "--profile")
                 next(a.profileDir);
             else if (s == "--log-file")
@@ -245,7 +268,7 @@ int MainChrome(const Args& args, const newrpa::util::GlobalConfig& cfg) {
     }
     spdlog::info("Chrome ready on port {}", launcher.GetPort());
     spdlog::info("Press Ctrl+C to exit...");
-    for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+    for (;;) std::this_thread::sleep_for(std::chrono::milliseconds(tuning::kRowGapMs));
     return 0;
 }
 
@@ -262,171 +285,62 @@ int MainListPlugins(const newrpa::util::GlobalConfig& cfg) {
     return 0;
 }
 
-// #include "newrpa/core/xskydes.h"
-// using namespace DES;
-// #define DESPAGE 4096 * 4
+// ----------------------------------------------------------------------------
+// 批量巡检入口：不指定 --bank 时遍历配置里的所有银行
+// ----------------------------------------------------------------------------
+int MainBatch(const Args& args, const newrpa::util::GlobalConfig& cfg) {
+    if (cfg.banks.empty()) {
+        spdlog::error("[BATCH] 配置里没有银行，请先在配置库中添加 banks");
+        return 1;
+    }
+
+    newrpa::arch::AppContext ctx =
+        newrpa::arch::AppContextBuilder()
+            .WithAction("batch")
+            .WithConfigPath(args.config)
+            .WithGlobalConfig(&cfg)
+            .WithDownloadDir(fs::absolute("downloads").string())
+            .WithStateDir(fs::absolute("state").string())
+            .Build();
+    // --bank 可选：指定时只跑该银行，未指定则全部银行一次跑完
+    ctx.bank.bankName = args.bank;
+
+    auto bus = newrpa::app::MakeBankCommandBus();
+    auto result = bus->Execute("batch", ctx);
+    if (!result) {
+        if (!result.error().message.empty())
+            spdlog::error("{}", result.error().message);
+        return 1;
+    }
+    return 0;
+}
 
 int MainRun(const Args& args, const newrpa::util::GlobalConfig& cfg) {
     try {
-        // std::string des = "482f51f3e779190c";
-        // char inbuf[DESPAGE] = { 0 };
-        // char outbuf[DESPAGE] = { 0 };
-        // memcpy(inbuf, des.c_str(), des.length());
-        // int len = DesDecrypt(inbuf, outbuf);
-
         // 1. 找到目标银行
-        const newrpa::plugin::BankConfig* bankCfg = nullptr;
-        for (auto& b : cfg.banks) {
-            if (b.bankName == args.bank || b.displayName == args.bank) {
-                bankCfg = &b;
-                break;
-            }
-        }
-        if (!bankCfg) {
-            spdlog::error("Bank '{}' not found in config", args.bank);
-            spdlog::info("Available banks:");
-            for (auto& b : cfg.banks) spdlog::info("  - {} ({})", b.bankName, b.displayName);
+        const newrpa::plugin::BankConfig* bankCfg =
+            newrpa::app::FindBankConfig(cfg, args.bank);
+        if (!bankCfg) return 1;
+
+        // 2~5. 装配运行资源：插件 + 浏览器 + CDP 会话 + 注入依赖
+        //      这段原来内联在这里近 130 行，已抽到 app/RunSession.cpp。
+        auto prep = newrpa::app::PrepareRunSession(
+            cfg, *bankCfg, args.chromePort, args.noLaunch,
+            args.headless, /*freshStart=*/true);
+        if (!prep) {
+            spdlog::error("{}", prep.error().message);
             return 1;
         }
+        auto session = std::move(prep.value());
 
-        // 2. 加载插件
-        newrpa::plugin::PluginLoader loader;
-        loader.ScanDir(cfg.pluginDir);
-        auto plugin = loader.Create(bankCfg->bankName);
-        if (!plugin) {
-            spdlog::error("Plugin '{}' not found. Is DLL compiled?", bankCfg->bankName);
-            return 1;
-        }
-        spdlog::info("Plugin loaded: {} ({})", plugin->GetId(), plugin->GetDisplayName());
+        // 6. 执行 action —— 走命令总线
+        auto result = newrpa::app::ExecuteCommand(
+            args.action, args.config, cfg, *bankCfg, session,
+            args.begin, args.end, args.amount, args.nums, args.paccno,
+            args.no, args.reuseCookie);
+        if (!result) return 1;
 
-        // 3. 启动 / 连接 Chrome
-        std::unique_ptr<newrpa::chrome::ChromeLauncher> launcher;
-        std::shared_ptr<newrpa::chrome::ChromeBrowser> browser;
-        if (!args.noLaunch) {
-            newrpa::chrome::ChromeLauncher::Options opts;
-            opts.headless = args.headless || cfg.headless;
-            // 银行级覆盖 > 全局：KLB 等需要专属 profile（带安全控件扩展）的银行
-            opts.port =
-                args.chromePort ? args.chromePort : (bankCfg->chromePort > 0 ? bankCfg->chromePort : cfg.chromePort);
-            opts.userDataDir = !bankCfg->chromeProfileDir.empty() ? bankCfg->chromeProfileDir : cfg.chromeProfileDir;
-            if (!cfg.chromePath.empty()) opts.executablePath = cfg.chromePath;
-            // 从配置注入 Chrome 启动参数与 prefs
-            opts.extraArgs = cfg.chromeArgs;
-            opts.prefsJson = cfg.chromePrefsJson;
-            // 解压版扩展（--load-extension）；Chrome ≥137 的开关由 ChromeLauncher 自动补
-            opts.extensions = cfg.extensionPaths;
-            launcher = std::make_unique<newrpa::chrome::ChromeLauncher>(opts);
-            if (!launcher->Launch()) {
-                spdlog::error("Chrome launch failed");
-                return 1;
-            }
-            browser = std::make_shared<newrpa::chrome::ChromeBrowser>(launcher->GetPort());
-        } else {
-            int port = args.chromePort ? args.chromePort : cfg.chromePort;
-            browser = std::make_shared<newrpa::chrome::ChromeBrowser>(port);
-        }
-
-        // 4. 获取页面 + CDP session
-        //    复用 Chrome 启动自带的 about:blank page，避免 PUT /json/new
-        //    （Chrome 156+ 的 /json/new 在启动瞬间存在竞态，易报 "Chrome /json/new
-        //    failed"）
-        spdlog::info("Opening page...");
-        newrpa::chrome::ChromeTarget target;
-        bool foundPage = false;
-        // 最多重试 10 次等 page target 出现（CDP ready 后 target 列表可能稍晚填充）
-        for (int attempt = 0; attempt < 10 && !foundPage; ++attempt) {
-            auto targets = browser->ListTargets();
-            // 优先非 about:blank，其次任意 page（含 about:blank）
-            for (auto& t : targets) {
-                if (t.type == "page" && !t.wsUrl.empty() && t.url != "about:blank") {
-                    target = t;
-                    foundPage = true;
-                    break;
-                }
-            }
-            if (!foundPage) {
-                for (auto& t : targets) {
-                    if (t.type == "page" && !t.wsUrl.empty()) {
-                        target = t;
-                        foundPage = true;
-                        break;
-                    }
-                }
-            }
-            if (!foundPage) std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        }
-        // 兜底：实在没有 page 才 CreatePage，并捕获异常重试
-        if (!foundPage) {
-            for (int attempt = 0; attempt < 5 && !foundPage; ++attempt) {
-                try {
-                    target = browser->CreatePage("about:blank");
-                    foundPage = true;
-                } catch (const std::exception& e) {
-                    spdlog::warn("[Main] CreatePage retry {}: {}", attempt + 1, e.what());
-                    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                }
-            }
-        }
-        if (!foundPage) {
-            spdlog::error("No usable page target after retries");
-            return 1;
-        }
-        spdlog::info("Using page: {} ({})", target.id, target.url);
-
-        auto sessionUnique = browser->Connect(target);
-        if (!sessionUnique) {
-            spdlog::error("CDP session failed");
-            return 1;
-        }
-        std::shared_ptr<newrpa::cdp::CDPSession> session = std::move(sessionUnique);
-        spdlog::info("CDP connected: {}", target.wsUrl);
-
-        // 开启常用 CDP domain（Chrome 156+ 部分需要显式 enable）
-        try {
-            newrpa::cdp::PageDomain pg(session.get());
-            newrpa::cdp::RuntimeDomain rt(session.get());
-            newrpa::cdp::NetworkDomain nw(session.get());
-            session->CallNoWait("Page.enable");
-            session->CallNoWait("Runtime.enable");
-            session->CallNoWait("Network.enable");
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        } catch (...) {}
-
-        // 5. 注入插件依赖
-        plugin->SetSession(session, browser);
-        plugin->SetConfig(*bankCfg);
-
-        // 6. 执行 action —— P1：命令总线分发
-        //    前置流程（配置查找 / 插件加载 / Chrome 启动 / CDP 连接）与原实现完全一致。
-        spdlog::info("Running action: {}", args.action);
-
-        newrpa::arch::AppContext ctx = newrpa::arch::AppContextBuilder()
-                                           .WithAction(args.action)
-                                           .WithRange(args.begin, args.end)
-                                           .WithPayment(args.amount, args.nums, args.paccno)
-                                           .WithNo(args.no)
-                                           .WithReuseCookie(args.reuseCookie)
-                                           .WithConfigPath(args.config)
-                                           .WithBank(*bankCfg)
-                                           .WithPlugin(plugin.get())
-                                           .WithSession(session)
-                                           .WithBrowser(browser)
-                                           .WithGlobalConfig(&cfg)
-                                           .WithDownloadDir(fs::absolute("downloads").string())
-                                           .WithStateDir(fs::absolute("state").string())
-                                           .Build();
-
-        auto bus = newrpa::app::MakeBankCommandBus();
-        auto result = bus->Execute(args.action, ctx);
-        if (!result) {
-            if (result.error().code == "command.unknown")
-                spdlog::error("Unknown action: {}", args.action);
-            else if (!result.error().message.empty())
-                spdlog::error("{}", result.error().message);
-            return 1;
-        }
-
-        plugin->Close();
+        if (session.plugin) session.plugin->Close();
         return 0;
     } catch (const std::exception& e) {
         spdlog::error("Fatal error: {}", e.what());
@@ -474,9 +388,7 @@ int MainCrypt(const Args& args, const newrpa::util::GlobalConfig& cfg) {
             spdlog::error("keygen-rsa: config 缺少 crypto.rsaPrivateKeyFile / rsaPublicKeyFile");
             return 1;
         }
-        if (!newrpa::crypto::RsaGenerateKeyPair(cfg.rsaPrivateKeyFile,
-                                                cfg.rsaPublicKeyFile, args.rsaBits))
-            return 1;
+        if (!newrpa::crypto::RsaGenerateKeyPair(cfg.rsaPrivateKeyFile, cfg.rsaPublicKeyFile, args.rsaBits)) return 1;
         std::cout << "rsa key pair generated" << std::endl;
         return 0;
     }
@@ -487,7 +399,7 @@ int MainCrypt(const Args& args, const newrpa::util::GlobalConfig& cfg) {
     }
     if (args.cmd == "encrypt") {
         if (newrpa::crypto::IsEncryptedPassword(args.value)) {
-            std::cout << args.value << std::endl;   // 已是密文，幂等返回
+            std::cout << args.value << std::endl; // 已是密文，幂等返回
             return 0;
         }
         const std::string enc = newrpa::crypto::EncryptPassword(args.value, aesKeyRaw);
@@ -537,8 +449,9 @@ int MainConfigImport(const Args& args) {
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
     // 先验证是合法 JSON
-    try { nlohmann::json::parse(text); }
-    catch (const std::exception& e) {
+    try {
+        nlohmann::json::parse(text);
+    } catch (const std::exception& e) {
         spdlog::error("config-import: invalid JSON: {}", e.what());
         return 1;
     }
@@ -590,8 +503,68 @@ int MainConfigDecrypt(const Args& args) {
 
 // ----------------------------------------------------------------------------
 
-int main(int argc, char** argv) {
+// 登录解锁：人工复位被锁定的银行（清零 fail_count 与 locked）
+//   newrpa.exe unlock --bank BOB [--config config.db]
+//   newrpa.exe unlock --all       [--config config.db]
+int MainUnlock(const Args& args) {
+    if (args.bank.empty() && !args.all) {
+        spdlog::error("unlock: 需要 --bank BANK 或 --all");
+        return 1;
+    }
 
+    std::vector<std::string> targets;
+    if (args.all) {
+        std::string text, err;
+        if (!newrpa::util::ConfigDbRead(args.config, text, err)) {
+            spdlog::error("unlock: 读取配置失败: {}", err);
+            return 1;
+        }
+        try {
+            auto root = nlohmann::json::parse(text);
+            if (root.contains("banks") && root["banks"].is_array())
+                for (const auto& b : root["banks"])
+                    targets.push_back(b.value("bankName", ""));
+        } catch (const std::exception& e) {
+            spdlog::error("unlock: 配置解析失败: {}", e.what());
+            return 1;
+        }
+    } else {
+        targets.push_back(args.bank);
+    }
+
+    int failed = 0;
+    for (const auto& bank : targets) {
+        if (bank.empty()) continue;
+        newrpa::util::LoginGuard before;
+        std::string gerr;
+        if (!newrpa::util::ConfigDbLoadLoginGuard(args.config, bank, before, gerr)) {
+            spdlog::error("[UNLOCK] {} 读取守卫状态失败: {}", bank, gerr);
+            ++failed;
+            continue;
+        }
+        if (!before.locked && before.failCount == 0) {
+            spdlog::info("[UNLOCK] {} 本来就未锁定（fail=0），无需复位", bank);
+            continue;
+        }
+
+        std::string err;
+        if (!newrpa::util::ConfigDbResetLoginGuard(args.config, bank, err)) {
+            spdlog::error("[UNLOCK] {} 复位失败: {}", bank, err);
+            ++failed;
+            continue;
+        }
+        spdlog::info("[UNLOCK] {} 已复位：fail {} -> 0，locked {} -> 0",
+                     bank, before.failCount, before.locked ? 1 : 0);
+    }
+
+    if (failed > 0) {
+        spdlog::error("[UNLOCK] 完成，但有 {} 个银行复位失败", failed);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char** argv) {
     Args args = Args::Parse(argc, argv);
     newrpa::util::SetupLogging(args.logFile, argv[0]);
 
@@ -600,17 +573,35 @@ int main(int argc, char** argv) {
         return args.cmd.empty() ? 0 : 1;
     }
 
+    // ----------------------------------------------------------------
+    // 单例保护：只有会启动/连接 Chrome 的命令才独占。
+    // 这样定时巡检在跑的时候，仍可以并行执行 list / config-* 等只读命令。
+    // 互斥量随进程退出由系统释放，不会因上次异常退出而永久锁死。
+    // ----------------------------------------------------------------
+    newrpa::util::SingleInstance instanceGuard;
+    if (newrpa::util::CommandNeedsExclusive(args.cmd)) {
+        std::string conflict;
+        if (!instanceGuard.Acquire("chrome", &conflict)) {
+            spdlog::error("[SINGLETON] {}", conflict);
+            // 同时打到 stderr，保证重定向日志时也能看到
+            std::cerr << conflict << std::endl;
+            return 2;   // 2 区别于一般错误，便于脚本识别"重复启动"
+        }
+        spdlog::info("[SINGLETON] 已获得独占运行权（scope=chrome）");
+    }
+
     if (args.cmd == "init") return MainInit(args.config);
     if (args.cmd == "config-import") return MainConfigImport(args);
     if (args.cmd == "config-export") return MainConfigExport(args);
     if (args.cmd == "config-decrypt") return MainConfigDecrypt(args);
+    if (args.cmd == "unlock") return MainUnlock(args);
     if (args.cmd == "chrome") return MainChrome(args, newrpa::util::LoadConfig(args.config));
 
     auto cfg = newrpa::util::LoadConfig(args.config);
 
     // 加解密命令（密钥来自刚加载的 cfg.crypto）
-    if (args.cmd == "encrypt" || args.cmd == "decrypt" ||
-        args.cmd == "keygen-rsa" || args.cmd == "sign" || args.cmd == "verify")
+    if (args.cmd == "encrypt" || args.cmd == "decrypt" || args.cmd == "keygen-rsa" || args.cmd == "sign" ||
+        args.cmd == "verify")
         return MainCrypt(args, cfg);
 
     // 全局打码凭据（公共，一次设置所有插件共享）：config.json ocr 段为底，
@@ -625,6 +616,7 @@ int main(int argc, char** argv) {
 
     if (args.cmd == "ocr") return MainOcr(args, newrpa::ocr::GlobalOcrCred());
     if (args.cmd == "list") return MainListPlugins(cfg);
+    if (args.cmd == "batch") return MainBatch(args, cfg);
     if (args.cmd == "run") return MainRun(args, cfg);
 
     spdlog::error("Unknown command: {}", args.cmd);

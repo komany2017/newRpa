@@ -7,6 +7,9 @@
 // ============================================================================
 
 #include "newrpa/arch/Command.h"
+#include "newrpa/arch/Tuning.h"
+#include "newrpa/util/ConfigDb.h"
+#include "newrpa/util/CredentialError.h"
 
 #include <spdlog/spdlog.h>
 
@@ -23,11 +26,78 @@ std::unique_ptr<arch::CommandBus> MakeBankCommandBus();
 class BankCommandBase : public arch::ICommand {
 protected:
     // P5：直接调用 Result<T> 唯一接口；返回原始字符串保证日志文本不变
+    // 登录守卫（login_guard 表）就挂在这一层，所有登录路径都会经过：
+    //   1. 进登录前先查 locked，锁定则直接拒绝（不发任何凭据出去）
+    //   2. 失败时仅对「凭证错误」累计 +1，达到阈值自动锁定
+    //   3. 成功后清零累计次数
+    // 复位方式是人工改 config.db 的 login_guard 表，不提供自动解锁。
     static std::string LoginViaPlugin(arch::AppContext& ctx) {
         if (!ctx.bankPlugin) return "";
+
+        const std::string& bank = ctx.bank.bankName;
+        const std::string& cfgPath = ctx.configPath;
+        const bool guardEnabled = !bank.empty() && !cfgPath.empty();
+
+        // --- 1. 锁定检查 ---
+        if (guardEnabled) {
+            util::LoginGuard g;
+            std::string gerr;
+            if (util::ConfigDbLoadLoginGuard(cfgPath, bank, g, gerr)) {
+                if (g.locked) {
+                    spdlog::error(
+                        "[GUARD] 银行 {} 已锁定（凭证错误 {} 次，末次: {}），拒绝登录。"
+                        "确认凭据无误后，请人工将 config.db 的 login_guard 表中 "
+                        "bank='{}' 的 locked 改为 0（或清零 fail_count）再重试。",
+                        bank, g.failCount,
+                        g.lastError.empty() ? "-" : g.lastError, bank);
+                    return "error: bank locked (manual reset required)";
+                }
+            } else {
+                spdlog::warn("[GUARD] 读取登录守卫失败（本次不拦截）: {}", gerr);
+            }
+        }
+
         auto r = ctx.bankPlugin->Login();
-        if (!r.ok()) return r.error().message;
-        return r.value().raw;
+        std::string raw = r.ok() ? r.value().raw : r.error().message;
+
+        const bool success = r.ok() && (raw == "ok" || raw == "already logged in");
+
+        if (!guardEnabled) return raw;
+
+        // --- 2/3. 成功清零；失败按凭证错误计数 ---
+        std::string gerr;
+        if (success) {
+            if (!util::ConfigDbClearLoginFails(cfgPath, bank, gerr))
+                spdlog::warn("[GUARD] 清零失败计数失败: {}", gerr);
+            return raw;
+        }
+
+        if (util::IsCredentialErrorText(raw)) {
+            util::LoginGuard after;
+            if (util::ConfigDbRecordLoginFail(cfgPath, bank, raw,
+                                              arch::tuning::kLoginGuardMaxFails,
+                                              after, gerr)) {
+                if (after.locked) {
+                    spdlog::error(
+                        "[GUARD] 银行 {} 凭证错误累计 {} 次，已锁定。"
+                        "请人工复位 config.db 的 login_guard 表后再登录。",
+                        bank, after.failCount);
+                } else {
+                    spdlog::warn("[GUARD] 银行 {} 凭证错误累计 {}/{} 次，"
+                                 "再错 {} 次将锁定。",
+                                 bank, after.failCount,
+                                 arch::tuning::kLoginGuardMaxFails,
+                                 arch::tuning::kLoginGuardMaxFails - after.failCount);
+                }
+            } else {
+                spdlog::warn("[GUARD] 记录登录失败失败: {}", gerr);
+            }
+        } else {
+            // 环境类失败（页面/超时/控件）不计入，避免误锁
+            spdlog::info("[GUARD] 银行 {} 登录失败但非凭证错误，不计入锁定次数: {}",
+                         bank, raw);
+        }
+        return raw;
     }
 
     // 对应原代码 "plugin->Login();"（不检查返回值）
@@ -142,6 +212,17 @@ public:
 class HttpSessionCommand : public BankCommandBase {
 public:
     std::string name() const override { return "http-session"; }
+    arch::ResultVoid execute(arch::AppContext& ctx) override;
+};
+
+// ---- 批量巡检命令 ----
+// 生产者/消费者模型：把所有银行的余额/今日交易/历史交易/电子回单
+// 展开成队列，单线程串行执行；每轮之间按 batchIntervalSec 等待。
+class BatchCommand : public BankCommandBase {
+public:
+    std::string name() const override { return "batch"; }
+    uint32_t requiredCaps() const override { return 0; }
+    bool needLogin() const override { return false; }
     arch::ResultVoid execute(arch::AppContext& ctx) override;
 };
 
