@@ -18,6 +18,8 @@
 #include "newrpa/plugin/IBankPlugin.h"
 #include "newrpa/util/Config.h"
 
+
+
 #include <memory>
 #include <string>
 
@@ -35,11 +37,11 @@ namespace app {
 // 一旦 loader 先于 plugin 销毁，插件对象的虚表指针就悬空，
 // 之后任何虚调用（如 Capabilities()）都会崩。这是踩过的坑。
 struct RunSession {
-    std::unique_ptr<plugin::IBankPlugin>    plugin;    // 最先析构
-    std::shared_ptr<cdp::CDPSession>        session;
-    std::shared_ptr<chrome::ChromeBrowser>  browser;
-    std::unique_ptr<plugin::PluginLoader>   loader;    // 必须晚于 plugin 析构
-    std::unique_ptr<chrome::ChromeLauncher> launcher;  // 最后析构
+    std::unique_ptr<plugin::IBankPlugin> plugin; // 最先析构
+    std::shared_ptr<cdp::CDPSession> session;
+    std::shared_ptr<chrome::ChromeBrowser> browser;
+    std::unique_ptr<plugin::PluginLoader> loader; // 必须晚于 plugin 析构
+    std::unique_ptr<chrome::ChromeLauncher> launcher; // 最后析构
 
     // 本次实际使用的 CDP 端口（便于日志与排查）
     int port = 0;
@@ -51,14 +53,12 @@ struct RunSession {
 // run 与 batch 都需要这段，抽出来避免两处各写一份、改一处忘另一处。
 //
 // 失败时 errOut 给出可直接展示的原因。
-std::shared_ptr<cdp::CDPSession>
-AttachToBrowser(chrome::ChromeBrowser& browser, std::string& errOut);
+std::shared_ptr<cdp::CDPSession> AttachToBrowser(chrome::ChromeBrowser& browser, std::string& errOut);
 
 // 按名称查找银行配置。
 //   匹配顺序：bankName → displayName → instanceId（同名银行靠 instanceId 区分）
 //   未找到返回 nullptr，并打印可用银行列表。
-const plugin::BankConfig* FindBankConfig(const util::GlobalConfig& cfg,
-                                         const std::string& name);
+const plugin::BankConfig* FindBankConfig(const util::GlobalConfig& cfg, const std::string& name);
 
 // 准备一次单银行运行所需的全部资源（插件 + 浏览器 + CDP 会话），并注入依赖。
 //
@@ -67,27 +67,15 @@ const plugin::BankConfig* FindBankConfig(const util::GlobalConfig& cfg,
 //   freshStart true = 启动前清掉占用该端口的旧浏览器（登录前清理）
 //
 // 失败时 Result.error().message 已包含可直接展示的中文原因。
-arch::Result<RunSession> PrepareRunSession(const util::GlobalConfig& cfg,
-                                           const plugin::BankConfig& bankCfg,
-                                           int cliPort,
-                                           bool noLaunch,
-                                           bool headless,
-                                           bool freshStart = true);
+arch::Result<RunSession> PrepareRunSession(const util::GlobalConfig& cfg, const plugin::BankConfig& bankCfg,
+                                           int cliPort, bool noLaunch, bool headless, bool freshStart = true);
 
 // 用已准备好的资源执行一次命令（组装 AppContext + 走命令总线）。
 // 返回的命令结果原样透出；RunSession 仍归调用方所有。
-arch::ResultVoid ExecuteCommand(const std::string& action,
-                                const std::string& configPath,
-                                const util::GlobalConfig& cfg,
-                                const plugin::BankConfig& bankCfg,
-                                RunSession& s,
-                                std::string begin = "",
-                                std::string end = "",
-                                std::string amount = "",
-                                std::string nums = "",
-                                std::string paccno = "",
-                                std::string no = "",
-                                bool reuseCookie = false);
+arch::ResultVoid ExecuteCommand(const std::string& action, const std::string& configPath, const util::GlobalConfig& cfg,
+                                const plugin::BankConfig& bankCfg, RunSession& s, std::string begin = "",
+                                std::string end = "", std::string amount = "", std::string nums = "",
+                                std::string paccno = "", std::string no = "", bool reuseCookie = false);
 
 } // namespace app
 } // namespace newrpa

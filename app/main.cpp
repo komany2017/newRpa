@@ -46,6 +46,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <cxxabi.h>
 
 namespace fs = std::filesystem;
 namespace tuning = newrpa::arch::tuning; // 时序/超时/重试集中常量
@@ -284,7 +285,18 @@ int MainListPlugins(const newrpa::util::GlobalConfig& cfg) {
     for (auto& id : ids) spdlog::info("  - {}", id);
     return 0;
 }
+template <typename T>
+std::string get_readable_type_name() {
+    int status = 0;
+    // 调用 ABI 解码函数
+    char* demangled = abi::__cxa_demangle(typeid(T).name(), nullptr, nullptr, &status);
 
+    // 使用 unique_ptr 自动管理内存释放
+    std::unique_ptr<char, decltype(&std::free)> guard(demangled, &std::free);
+
+    // 如果解码成功返回解码后的名称，否则回退到原始名称
+    return (status == 0 && guard) ? std::string(guard.get()) : typeid(T).name();
+}
 // ----------------------------------------------------------------------------
 // 批量巡检入口：不指定 --bank 时遍历配置里的所有银行
 // ----------------------------------------------------------------------------
@@ -306,6 +318,7 @@ int MainBatch(const Args& args, const newrpa::util::GlobalConfig& cfg) {
     ctx.bank.bankName = args.bank;
 
     auto bus = newrpa::app::MakeBankCommandBus();
+    spdlog::info("action: {}-typeof:{}", ctx.action,get_readable_type_name<decltype(bus)>());
     auto result = bus->Execute("batch", ctx);
     if (!result) {
         if (!result.error().message.empty())

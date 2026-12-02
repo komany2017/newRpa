@@ -380,7 +380,13 @@ bool ChromeLauncher::Launch() {
         else
             cmd << " " << a;
     }
-    cmd << " about:blank";
+    // 起始页：优先用调用方指定的 initialUrl（如银行登录页），
+    // 否则退回 about:blank。
+    // 早前这里写死 about:blank，导致每次启动都先开空白页，
+    // 银行插件随后又要重新 Navigate 一次，表现为"刚打开银行网页就跳回空白页"。
+    const std::string firstUrl =
+        opts_.initialUrl.empty() ? "about:blank" : opts_.initialUrl;
+    cmd << " \"" << firstUrl << "\"";
 
     std::string cmdStr = cmd.str();
     if (wantExt)
@@ -400,7 +406,7 @@ bool ChromeLauncher::Launch() {
             << " --user-data-dir=\"" << opts_.userDataDir << "\""
             << " --no-first-run --no-default-browser-check"
             << " --disable-crash-reporter --disable-breakpad --no-sandbox"
-            << " about:blank";
+            << " \"" << firstUrl << "\"";
 
 #if defined(_WIN32)
     DWORD lastExitCode = 0;

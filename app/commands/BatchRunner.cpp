@@ -608,6 +608,8 @@ BatchResult RunBatchQueue(arch::AppContext& baseCtx,
         o.extraArgs  = cfg.chromeArgs;
         o.prefsJson  = cfg.chromePrefsJson;
         o.extensions = cfg.extensionPaths;
+        // 直接打开该银行的登录页，避免先停在空白页再被插件重新导航
+        if (!bankCfg->loginUrl.empty()) o.initialUrl = bankCfg->loginUrl;
 
         // 启动浏览器前打印，便于确认它确实只在需要时才被拉起
         spdlog::info("[BATCH] {} 需要登录，启动 Chrome（端口 {}）...",
