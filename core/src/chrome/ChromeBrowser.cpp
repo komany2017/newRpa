@@ -23,7 +23,9 @@
 #if defined(_WIN32)
 #  include <windows.h>
 #  include <shlobj.h>
-#  include <tlhelp32.h>   // CreateToolhelp32Snapshot：枚举进程
+#  include <tlhelp32.h>
+#  include <winsock2.h>   // ntohs
+#  include <iphlpapi.h>   // GetExtendedTcpTable   // CreateToolhelp32Snapshot：枚举进程
 #  include <cwctype>      // towlower
 #else
 #  include <unistd.h>
@@ -582,46 +584,84 @@ static bool ProcessCmdlineContains(DWORD pid, const std::wstring& needle) {
 // 但上次残留的 RPA 实例（带该开关）会被清掉，从而释放 profile 锁与端口。
 // ----------------------------------------------------------------------------
 // 找出监听指定 TCP 端口的进程 PID（仅 Windows）。
-// 实现：把 netstat 输出重定向到临时文件再读，避免管道句柄继承的各种陷阱。
+//
+// 用 GetExtendedTcpTable 直接查询系统 TCP 表，不启动任何外部进程。
+// 早前版本用 `cmd /c netstat ... > file` + std::system，在受限令牌下
+// 会因 cmd.exe 起不来而输出 "The system cannot find the path specified."，
+// 既拿不到结果又污染控制台。改成纯 API 调用后无此问题。
 static std::vector<unsigned long> FindListeningPids(int port) {
     std::vector<unsigned long> result;
 #if defined(_WIN32)
-    char tmpDir[MAX_PATH] = {0};
-    if (!::GetTempPathA(MAX_PATH, tmpDir)) return result;
-    char tmpFile[MAX_PATH] = {0};
-    std::snprintf(tmpFile, sizeof(tmpFile), "%snewrpa_netstat_%lu.txt",
-                  tmpDir, static_cast<unsigned long>(::GetCurrentProcessId()));
+    if (port <= 0) return result;
 
-    // netstat -ano -p TCP > <tmpfile>
-    std::string cmd = "cmd /c netstat -ano -p TCP > \"" +
-                      std::string(tmpFile) + "\" 2>nul";
-    if (std::system(cmd.c_str()) != 0) {
-        std::remove(tmpFile);
+    DWORD size = 0;
+    // 第一次调用拿所需缓冲区大小
+    ::GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET,
+                          TCP_TABLE_OWNER_PID_LISTENER, 0);
+    if (size == 0) return result;
+
+    std::vector<BYTE> buf(size);
+    if (::GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET,
+                              TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR) {
         return result;
     }
 
-    std::ifstream f(tmpFile);
-    std::string line;
-    const std::string want = std::to_string(port);
-    while (std::getline(f, line)) {
-        if (line.find("LISTENING") == std::string::npos) continue;
-        std::istringstream ls(line);
-        std::string proto, local, remote, state, pidStr;
-        ls >> proto >> local >> remote >> state >> pidStr;
-        if (state != "LISTENING" || pidStr.empty()) continue;
-        const auto colon = local.rfind(':');
-        if (colon == std::string::npos) continue;
-        if (local.substr(colon + 1) != want) continue;
-        try {
-            const unsigned long p = std::stoul(pidStr);
-            if (p != 0) result.push_back(p);
-        } catch (...) {}
+    auto* table = reinterpret_cast<PMIB_TCPTABLE_OWNER_PID>(buf.data());
+    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+        const auto& row = table->table[i];
+        // dwLocalPort 是网络字节序，低 16 位为端口
+        const unsigned long localPort = ntohs(static_cast<u_short>(row.dwLocalPort));
+        if (static_cast<int>(localPort) != port) continue;
+        // dwState == MIB_TCP_STATE_LISTEN(2) 表示处于监听
+        if (row.dwState != MIB_TCP_STATE_LISTEN) continue;
+        if (row.dwOwningPid != 0) result.push_back(row.dwOwningPid);
     }
-    f.close();
-    std::remove(tmpFile);
 #endif
     return result;
 }
+
+#if defined(_WIN32)
+// 递归收集某进程的所有子孙 PID（含自身），用于整树终止。
+static std::vector<unsigned long> CollectProcessTree(unsigned long rootPid) {
+    std::vector<unsigned long> out;
+    HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) { out.push_back(rootPid); return out; }
+
+    std::vector<std::pair<unsigned long, unsigned long>> edges;  // (pid, ppid)
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (::Process32FirstW(snap, &pe)) {
+        do {
+            edges.emplace_back(pe.th32ProcessID, pe.th32ParentProcessID);
+        } while (::Process32NextW(snap, &pe));
+    }
+    ::CloseHandle(snap);
+
+    // 广度优先展开
+    out.push_back(rootPid);
+    for (size_t i = 0; i < out.size(); ++i) {
+        const unsigned long cur = out[i];
+        for (const auto& e : edges) {
+            if (e.second != cur) continue;
+            if (e.first == cur) continue;
+            bool dup = false;
+            for (auto x : out) if (x == e.first) { dup = true; break; }
+            if (!dup) out.push_back(e.first);
+        }
+    }
+    return out;
+}
+
+// 按 PID 终止进程，返回是否成功
+static bool TerminateByPid(unsigned long pid) {
+    HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+    if (!h) return false;
+    const bool ok = ::TerminateProcess(h, 0) != 0;
+    if (ok) ::WaitForSingleObject(h, 2000);
+    ::CloseHandle(h);
+    return ok;
+}
+#endif
 
 // 判断给定 PID 是否为浏览器进程（防止误杀同端口的其他程序）
 static bool IsBrowserProcess(unsigned long pid) {
@@ -656,11 +696,9 @@ int ChromeLauncher::KillChromeOnPort(int port) {
 #else
     if (port <= 0) return 0;
 
-    // 关键经验（实测踩坑）：
-    //  1. Chrome 有进程保活，逐个 TerminateProcess 时主进程会重新拉起子进程，
-    //     必须 taskkill /F /T 整树终止；
-    //  2. 实际监听端口的往往不是带 --remote-debugging-port 的那个进程，
-    //     所以不能靠命令行匹配，要按「谁在 LISTENING 该端口」来定位。
+    // Chrome 有进程保活：只杀单个进程时主进程会重新拉起子进程，端口不释放。
+    // 又不能用 taskkill（受限令牌下 cmd.exe 起不来），因此自己按父子关系
+    // 递归终止整棵进程树。
     int killed = 0;
     for (int round = 0; round < 5; ++round) {
         const auto pids = FindListeningPids(port);
@@ -673,18 +711,22 @@ int ChromeLauncher::KillChromeOnPort(int port) {
                              port, pid);
                 continue;
             }
-            std::string tk = "cmd /c taskkill /F /T /PID " +
-                             std::to_string(pid) + " >/dev/null 2>nul";
-            std::system(tk.c_str());
+            // 收集该 PID 的所有子孙进程，先杀子再杀父
+            std::vector<unsigned long> tree = CollectProcessTree(pid);
+            for (auto it = tree.rbegin(); it != tree.rend(); ++it) {
+                if (TerminateByPid(*it)) ++thisRound;
+            }
             ++thisRound;
         }
         killed += thisRound;
 
+        // 等端口真正释放
+        bool released = false;
         for (int w = 0; w < 12; ++w) {
-            if (!CdpPortReady(port)) break;
+            if (!CdpPortReady(port)) { released = true; break; }
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
         }
-        if (!CdpPortReady(port)) break;
+        if (released) break;
         if (thisRound == 0) break;
     }
     return killed;

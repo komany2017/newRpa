@@ -451,7 +451,10 @@ static bool RunOneTask(const util::GlobalConfig& cfg,
     auto bus = MakeBankCommandBus();
     auto r = bus->Execute(task.action, ctx);
 
-    plugin->Close();
+    // 注意：这里**不要**调 plugin->Close()。
+    // Close() 会把插件内部登录态置为未登录，导致同一家银行的下一个任务
+    // 必须重新走一遍完整登录（实测每个任务都重登一次，既慢又容易触发风控）。
+    // 登录态的释放交给 teardown()：换银行或本轮结束时统一 Close。
 
     if (!r) {
         failReason = r.error().code;
@@ -504,11 +507,39 @@ BatchResult RunBatchQueue(arch::AppContext& baseCtx,
     std::shared_ptr<cdp::CDPSession> currentSession;
 
     auto teardown = [&]() {
-        if (plugin) { plugin->Close(); plugin.reset(); }
-        currentSession.reset();   // 先断会话
-        browser.reset();          // 再放浏览器
-        if (launcher) { launcher.reset(); }   // 最后关 Chrome
+        // 顺序很关键：插件依赖会话，会话依赖浏览器，浏览器依赖 launcher。
+        // 若 launcher 先死，后面 plugin->Close() 会访问已关闭的连接。
+        // 这里显式打印每一步，便于排查"端口没释放"这类问题。
+        if (plugin) {
+            spdlog::info("[BATCH] teardown: 关闭插件");
+            plugin->Close();
+            plugin.reset();
+        }
+        if (currentSession) {
+            spdlog::info("[BATCH] teardown: 断开 CDP 会话");
+            currentSession.reset();
+        }
+        if (browser) {
+            spdlog::info("[BATCH] teardown: 释放浏览器");
+            browser.reset();
+        }
+        if (launcher) {
+            spdlog::info("[BATCH] teardown: 关闭 Chrome 进程");
+            // 记录端口，因为 launcher 析构后端口信息就没了
+            const int port = launcher->GetPort();
+            launcher.reset();
+            // 关键：ChromeLauncher::Shutdown 只终止主进程，而 Chrome 是多进程
+            // 架构，子进程可能继续占着调试端口。这里再按端口做一次彻底清理，
+            // 否则下一家银行启动时会与残留实例抢同一个端口，
+            // 表现为「一直登录同一家银行」。
+            const int killed = chrome::ChromeLauncher::KillChromeOnPort(port);
+            if (killed > 0) {
+                spdlog::info("[BATCH] teardown: 额外清理了 {} 个占用端口 {} 的残留进程",
+                             killed, port);
+            }
+        }
         currentBank.clear();
+        spdlog::info("[BATCH] teardown 完成");
     };
 
     // 按实例唯一标识定位银行配置（同名银行也能精确区分）

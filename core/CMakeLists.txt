@@ -68,7 +68,7 @@ target_link_libraries(NewRpaCore
 )
 
 if(WIN32)
-    target_link_libraries(NewRpaCore PRIVATE ws2_32 mswsock ${BOTAN_STATIC_LIB})
+    target_link_libraries(NewRpaCore PRIVATE ws2_32 mswsock iphlpapi ${BOTAN_STATIC_LIB})
     if(MINGW)
         # MinGW 下 CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS 不生效，必须显式导出
         target_link_options(NewRpaCore PRIVATE
