@@ -101,7 +101,24 @@ protected:
     }
 
     // 对应原代码 "plugin->Login();"（不检查返回值）
+    //
+    // 注意：批量巡检下不能再用它——登录失败仍会继续查数，导致任务"秒回 OK"
+    // 但实际一条数据都没拿到（日志表现为 hid-mouse-open-failed 后紧跟 OK）。
+    // 批量流程改为显式登录一次 + 失败即中止，见 LoginOnce。
     static void LoginQuiet(arch::AppContext& ctx) { LoginViaPlugin(ctx); }
+
+    // 登录且校验结果；已登录则直接返回 true，避免每个任务重复登录。
+    // 供批量巡检使用：同一银行实例的 4 个任务共用一次登录。
+    static bool LoginOnce(arch::AppContext& ctx, std::string& failReason) {
+        if (!ctx.bankPlugin) { failReason = "no plugin"; return false; }
+
+        // 插件内部已登录则跳过（各插件 Login() 会返回 "already logged in"，
+        // 但先探一次可避免重复触发浏览器动作）
+        std::string r = LoginViaPlugin(ctx);
+        if (r == "ok" || r == "already logged in") return true;
+        failReason = r.empty() ? "login failed" : r;
+        return false;
+    }
 
     // 对应原代码严格检查 Login 的分支（all / all-accounts / sniff / http-session）
     static bool LoginStrict(arch::AppContext& ctx, const std::string& tag) {

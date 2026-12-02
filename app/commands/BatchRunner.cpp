@@ -448,6 +448,27 @@ static bool RunOneTask(const util::GlobalConfig& cfg,
                                .WithStateDir(fs::absolute("state").string())
                                .Build();
 
+    // 2. 显式登录并校验结果（批量下不能靠命令内部的 LoginQuiet）
+    //
+    // 问题背景：curbal/curtran/histran/slip 四个命令内部都是 LoginQuiet(ctx)，
+    // 即「登录失败也继续查数」。单独跑 run 时影响不大，但批量巡检会放大成：
+    //   每个任务都重登一次 → 登录失败（如 hid-mouse-open-failed）→ 仍返回 OK
+    //   → 日志显示成功，实际一条数据都没拿到。
+    // 所以这里先登录一次拿到明确结果；失败就直接判该任务失败。
+    {
+        // 直接走插件 Result 接口拿明确结果（LoginOutcome.raw 为原始文本）
+        auto lr = plugin->Login();
+        std::string raw = lr.ok() ? lr.value().raw : lr.error().message;
+        const bool loggedIn = lr.ok() && (raw == "ok" || raw == "already logged in");
+        if (!loggedIn) {
+            failReason = "login failed: " + (raw.empty() ? std::string("unknown") : raw);
+            spdlog::warn("[BATCH] {} {} 登录失败，跳过该任务: {}",
+                         task.Display(), task.label, raw);
+            return false;
+        }
+        spdlog::info("[BATCH] {} 登录就绪（{}）", task.Display(), raw);
+    }
+
     auto bus = MakeBankCommandBus();
     auto r = bus->Execute(task.action, ctx);
 

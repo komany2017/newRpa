@@ -116,6 +116,7 @@ public partial class MainWindow : Window
         _settings.Clear();
         foreach (var s in _repo.GetSettings()) _settings.Add(s);
         SettingGrid.ItemsSource = _settings;
+        LoadBatchSchedule();
 
         StatusText.Text = $"已加载 {_banks.Count} 个银行 / {_httpTasks.Count} 个 HTTP 任务";
     }
@@ -651,6 +652,105 @@ public partial class MainWindow : Window
         foreach (var x in _repo?.GetQueryStates() ?? new List<QueryStateRow>()) _cursors.Add(x);
         CursorGrid.ItemsSource = _cursors;
         SetStatus($"{q.Bank} 的「{q.ActionText}」游标已重置");
+    }
+
+    // ========================================================================
+    // 批量巡检调度（batchIntervalSec / batchRounds / batchIntervalDays /
+    // batchDailyTimes 四个顶层 settings 键的专用编辑入口）
+    // ========================================================================
+    private void LoadBatchSchedule()
+    {
+        BdBatchIntervalSec.Text  = SettingValue("batchIntervalSec", "300");
+        BdBatchRounds.Text       = SettingValue("batchRounds", "1");
+        BdBatchIntervalDays.Text = SettingValue("batchIntervalDays", "30");
+        BdBatchDailyTimes.Text   = SettingValue("batchDailyTimes", "");
+    }
+
+    // 从已加载的 settings 列表取某键的值；不存在则用默认值
+    private string SettingValue(string key, string fallback)
+    {
+        var it = _settings.FirstOrDefault(x => x.Key == key);
+        return it == null || string.IsNullOrEmpty(it.Value) ? fallback : it.Value;
+    }
+
+    private void BatchScheduleSave_Click(object sender, RoutedEventArgs e)
+    {
+        if (_repo == null) return;
+
+        // 校验：三个数值项必须是非负整数
+        var numeric = new (string Key, string Name, System.Windows.Controls.TextBox Box, bool allowZero)[]
+        {
+            ("batchIntervalSec",  "每轮间隔（秒）", BdBatchIntervalSec,  true),
+            ("batchRounds",       "执行轮数",     BdBatchRounds,       true),
+            ("batchIntervalDays", "历史回溯天数", BdBatchIntervalDays, false),
+        };
+        foreach (var n in numeric)
+        {
+            var txt = n.Box.Text.Trim();
+            if (txt.Length == 0) { txt = "0"; n.Box.Text = "0"; }
+            if (!int.TryParse(txt, out var v) || v < 0 || (!n.allowZero && v == 0))
+            {
+                MessageBox.Show($"{n.Name} 必须是非负整数" + (n.allowZero ? "。" : "（且不能为 0）。"),
+                                "格式错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+        }
+
+        // 校验：每日时刻必须是合法 JSON 数组（留空表示用固定间隔）
+        var dailyRaw = BdBatchDailyTimes.Text.Trim();
+        if (dailyRaw.Length > 0 && !IsValidDailyTimes(dailyRaw))
+        {
+            MessageBox.Show("每日定时时刻格式错误。\n请填 JSON 数组，例：[\"09:00\",\"17:30\"]，或留空使用固定间隔。",
+                            "格式错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            UpsertSettingValue("batchIntervalSec",  BdBatchIntervalSec.Text.Trim(),  "num");
+            UpsertSettingValue("batchRounds",       BdBatchRounds.Text.Trim(),       "num");
+            UpsertSettingValue("batchIntervalDays", BdBatchIntervalDays.Text.Trim(), "num");
+            // 时刻为空时删除该键，避免残留空数组影响 C++ 侧判断
+            if (dailyRaw.Length == 0) _repo.DeleteSetting("batchDailyTimes");
+            else UpsertSettingValue("batchDailyTimes", dailyRaw, "json");
+
+            SetStatus("调度配置已保存（关闭窗口或点“立即保存”后加密写回磁盘）");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("保存调度配置失败: " + ex.Message, "错误",
+                            MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    // 写回 settings 表并同步内存列表，保证两处显示一致
+    private void UpsertSettingValue(string key, string value, string kind)
+    {
+        if (_repo == null) return;
+        _repo.UpsertSetting(new SettingItem { Key = key, Value = value, Kind = kind });
+
+        var existing = _settings.FirstOrDefault(x => x.Key == key);
+        if (existing == null) _settings.Add(new SettingItem { Key = key, Value = value, Kind = kind });
+        else { existing.Value = value; existing.Kind = kind; }
+        SettingGrid.Items.Refresh();
+    }
+
+    private static bool IsValidDailyTimes(string raw)
+    {
+        try
+        {
+            var arr = System.Text.Json.JsonSerializer.Deserialize<List<string>>(raw);
+            if (arr == null || arr.Count == 0) return false;
+            foreach (var t in arr)
+            {
+                // 必须是 HH:MM
+                if (t.Length != 5 || t[2] != ':') return false;
+                if (!int.TryParse(t.AsSpan(0, 2), out var hh) || hh < 0 || hh > 23) return false;
+                if (!int.TryParse(t.AsSpan(3, 2), out var mm) || mm < 0 || mm > 59) return false;
+            }
+            return true;
+        }
+        catch { return false; }
     }
 
     private void SetStatus(string text) => StatusText.Text = text;

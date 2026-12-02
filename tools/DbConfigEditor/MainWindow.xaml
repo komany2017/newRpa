@@ -216,6 +216,71 @@
             <!-- 设置 -->
             <TabItem Header="其它设置">
                 <DockPanel>
+                    <!-- 批量巡检调度：常用项做成专用表单，避免用户去猜键名 -->
+                    <Border DockPanel.Dock="Top" Margin="4,4,4,8" Padding="10,8" 
+                            Background="#F7F9FC" BorderBrush="#DDE3EC" BorderThickness="1" CornerRadius="4">
+                        <StackPanel>
+                            <TextBlock Text="批量巡检调度（batch 命令使用）" 
+                                       FontWeight="SemiBold" Margin="0,0,0,8"/>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="每轮间隔（秒）:" 
+                                           VerticalAlignment="Center" Margin="0,4"/>
+                                <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Margin="0,2">
+                                    <TextBox x:Name="BdBatchIntervalSec" Width="110" Height="26"
+                                             ToolTip="固定间隔模式下，每轮之间的等待秒数。例：3600 = 每小时一轮"/>
+                                    <TextBlock Text="例：3600 = 1 小时" Foreground="Gray" FontSize="11"
+                                               VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                </StackPanel>
+
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="执行轮数:" 
+                                           VerticalAlignment="Center" Margin="0,4"/>
+                                <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Margin="0,2">
+                                    <TextBox x:Name="BdBatchRounds" Width="110" Height="26"
+                                             ToolTip="执行几轮后退出。0 = 无限循环（常驻模式）"/>
+                                    <TextBlock Text="0 = 无限循环（常驻）" Foreground="Gray" FontSize="11"
+                                               VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                </StackPanel>
+
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="历史回溯天数:" 
+                                           VerticalAlignment="Center" Margin="0,4"/>
+                                <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,2">
+                                    <TextBox x:Name="BdBatchIntervalDays" Width="110" Height="26"
+                                             ToolTip="首次查询时向前回溯的天数；银行未单独配置起止日期时使用"/>
+                                    <TextBlock Text="首次查询向前回溯的天数" Foreground="Gray" FontSize="11"
+                                               VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                </StackPanel>
+
+                                <TextBlock Grid.Row="3" Grid.Column="0" Text="每日定时时刻:" 
+                                           VerticalAlignment="Center" Margin="0,4"/>
+                                <StackPanel Grid.Row="3" Grid.Column="1" Margin="0,2">
+                                    <TextBox x:Name="BdBatchDailyTimes" Height="26"
+                                             ToolTip='留空 = 用固定间隔；填写则改为每日定时，例：["09:00","17:30"]'/>
+                                    <TextBlock Text='留空 = 用上面的固定间隔；填写则按每日时刻跑，例：["09:00","17:30"]'
+                                               Foreground="Gray" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                <Button Content="保存调度配置" Width="120" Height="28" 
+                                        Click="BatchScheduleSave_Click"/>
+                                <TextBlock Text="（这些值也可在下方列表中直接编辑）" Foreground="Gray" 
+                                           FontSize="11" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
                     <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4">
                         <Button Content="＋ 新增" Width="80" Click="SettingAdd_Click" Margin="0,0,6,0"/>
                         <Button Content="删除选中" Width="90" Click="SettingDelete_Click"/>
